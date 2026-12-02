@@ -18,6 +18,11 @@ const scenario = {
   startedAt: 0
 };
 const hangMs = Number(process.env.MOCK_HANG_MS || 0);
+// Device case: the app has no browser tab yet, so every action that needs a
+// WebView dies with NSURLErrorCancelled (-999) until a tab is created.
+const coldStart = /^(1|true|yes|on)$/i.test(String(process.env.MOCK_COLD_START || ''));
+const pool = { tabOpen: !coldStart };
+const CANCELLED = 'The operation couldn\u2019t be completed. (NSURLErrorDomain error -999.)';
 
 function sseChunk(obj) {
   return 'data: ' + JSON.stringify(obj) + NL + NL;
@@ -178,6 +183,9 @@ const server = http.createServer((req, res) => {
       if (action === '__ping') {
         return reply({ ok: true, text: 'noop:__ping', nonce: String(process.env.MOCK_NONCE || '') });
       }
+      if (!pool.tabOpen && action !== 'list_tabs' && action !== 'new_tab') {
+        return reply({ ok: false, error: { code: 'internal_error', message: CANCELLED } });
+      }
       if (action === 'execute_js') {
         const out = await executeScript(String(input.script || ''));
         return reply(out);
@@ -189,12 +197,14 @@ const server = http.createServer((req, res) => {
         return reply({ ok: true, text: 'navigated to ' + env.window.location.href, page_url: env.window.location.href });
       }
       if (action === 'list_tabs') {
+        if (!pool.tabOpen) return reply({ ok: true, text: JSON.stringify([]) });
         return reply({ ok: true, text: JSON.stringify([{ id: 0, url: env.window.location.href, active: true }]) });
       }
       if (action === 'get_page_info') {
         return reply({ ok: true, text: 'url: ' + env.window.location.href + ' title: mock', page_url: env.window.location.href });
       }
       if (action === 'new_tab') {
+        pool.tabOpen = true;
         env.window.location.href = String(input.url || 'about:blank');
         scenario.startedAt = 0;
         rebuild();

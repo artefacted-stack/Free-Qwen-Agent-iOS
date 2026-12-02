@@ -14,8 +14,9 @@ cd Free-Qwen-Agent-iOS
 npm start
 ```
 
-Needs OpenMinis **1.14+** with a browser tab. `npm start` checks the app, opens
-`chat.qwen.ai` if needed, and asks for a sign-in on the first run.
+Needs OpenMinis **1.14+**. `npm start` checks the app, opens `chat.qwen.ai` in a **tab on the
+foreground** — sign in there, the console picks the token up by itself (it waits up to 5 minutes,
+it does not read the token once and give up).
 
 ```
   Q W E N   A G E N T   P R O X Y
@@ -101,6 +102,7 @@ No API key is required — put anything in `Authorization`.
 | `MINIS_BROWSER_CLI` | `minis-browser-use` | path to the app CLI |
 | `MINIS_CALL_TIMEOUT` | `50000` | per-call bound in ms |
 | `MINIS_TAB_ID` | active tab | pin a tab |
+| `MINIS_CALL_TIMEOUT` | `50000` | kept per call, navigation retried on `-999` |
 | `PAGE_POOL_SIZE` | `2` | chat tabs kept warm (memory) |
 | `BODY_LIMIT` | `8mb` | JSON body cap |
 | `LOG_TO_FILE` | off | write `logs/*.log` (slow on the sandbox FS) |
@@ -170,6 +172,7 @@ npm test
 
 ```
 tests/test_http_shim.mjs        router: params, query, JSON, 400/404/500, SSE, multipart
+tests/test_login_flow.mjs       cold start: no tab, -999 on every action, login recovers
 tests/test_cli_contract.mjs     envelope, -q, error envelope, wedged call bounded
 tests/test_tools.mjs            composePrompt, tool protocol, no duplication
 tests/test_minis_transport.mjs  grow / newnode / rewrite / live / tooljson / native

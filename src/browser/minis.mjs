@@ -51,20 +51,38 @@ function runOnce(args, timeoutMs) {
   return (env && env.data) || {};
 }
 
+// Sync backoff without a timer: spawnSync blocks the loop anyway.
+function sleepSync(ms) {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {
+    /* no SharedArrayBuffer — retry right away */
+  }
+}
+
+// NSURLErrorCancelled (-999) is what WKWebView returns when a load is
+// superseded — usually because the tab was still opening. One retry lands on a
+// ready WebView, so navigation is worth a second attempt.
+function isCancelled(error) {
+  return /-999|NSURLErrorCancelled|cancelled|canceled|superseded/i.test(String((error && error.message) || ''));
+}
+
 // #245: a wedged tab pool makes calls hang; the app reclaims the tab and the
 // retry lands on a fresh WebView, so one transparent retry is worth it.
 export function action(name, params, opts = {}) {
   const payload = JSON.stringify(Object.assign({ action: name }, params || {}));
   const timeoutMs = Math.min(Number(opts.timeoutMs || DEFAULT_TIMEOUT), EVAL_TIMEOUT_CEILING + 5000);
-  const attempts = name === 'execute_js' ? 2 : 1;
+  const retriable = name === 'execute_js' || name === 'navigate' || name === 'new_tab';
+  const attempts = retriable ? 3 : 1;
   let lastErr = null;
   for (let i = 0; i < attempts; i++) {
     try {
       return runOnce(['--json', payload], timeoutMs);
     } catch (e) {
       lastErr = e;
-      const recoverable = e.code === 'CLI_TIMEOUT' || /stuck action|cancelled|replaced|list_tabs/i.test(String(e.message));
+      const recoverable = e.code === 'CLI_TIMEOUT' || isCancelled(e) || /stuck action|replaced|list_tabs/i.test(String(e.message));
       if (!recoverable || i === attempts - 1) break;
+      sleepSync(500 + i * 700);
     }
   }
   throw lastErr;
@@ -92,7 +110,36 @@ export function navigate(url, opts = {}) {
 }
 
 export function newTab(url) {
-  return action('new_tab', url ? { action: 'new_tab', url } : {});
+  return action('new_tab', url ? { url } : {});
+}
+
+// Tabs the app is willing to drive. list_tabs may fail while the app is
+// foregrounding the browser, so a failure is "no tabs", not an exception.
+export function tabs() {
+  try {
+    const list = listTabs();
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+// Open a tab the user can actually see. `new_tab` is what brings the in-app
+// browser to the front, so this is the foreground path: `navigate` on an empty
+// pool is the one that dies with -999.
+export function openVisibleTab(url) {
+  const target = String(url || 'https://chat.qwen.ai/');
+  const list = tabs();
+  if (list.length) {
+    try {
+      navigate(target);
+      return { opened: false, reused: true, tabs: list.length, url: target };
+    } catch (error) {
+      if (!isCancelled(error)) throw error;
+    }
+  }
+  newTab(target);
+  return { opened: true, reused: false, tabs: tabs().length, url: target };
 }
 
 export function pageInfo() {

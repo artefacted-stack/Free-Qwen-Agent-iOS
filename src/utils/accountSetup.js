@@ -2,8 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
-import { initBrowser, shutdownBrowser, getBrowserContext } from '../browser/browser.js';
-import { extractAuthToken } from '../api/chat.js';
+import { initBrowser, shutdownBrowser, waitForLogin } from '../browser/browser.js';
 import { loadTokens, saveTokens, markValid, removeToken } from '../api/tokenManager.js';
 import { loadAuthToken } from '../browser/session.js';
 import { logInfo, logError, logWarn } from '../logger/index.js';
@@ -23,17 +22,17 @@ export async function addAccountInteractive() {
     logInfo('======================================================');
     logInfo('Добавление нового аккаунта Qwen');
     logInfo(formatForgetMeAiWatermark());
-    logInfo('Браузер откроется, войдите в систему, затем вернитесь к консоли.');
+    logInfo('Вкладка браузера откроется на переднем плане в OpenMinis.');
+    logInfo('Войдите в Qwen в этой вкладке — токен подхватится сам, консоль ждёт до 5 минут.');
     logInfo('======================================================');
 
-    const ok = await initBrowser(true, true);
+    const ok = await initBrowser(true);
     if (!ok) {
-        logError('Не удалось запустить браузер.');
+        logError('Не удалось запустить браузер: minis-browser-use не отвечает.');
         return null;
     }
 
-    const ctx = getBrowserContext();
-    let token = await extractAuthToken(ctx, true);
+    let token = await waitForLogin(300000);
 
     if (!token) {
         token = loadAuthToken();
@@ -41,7 +40,7 @@ export async function addAccountInteractive() {
     }
 
     if (!token) {
-        logError('Токен не был получен. Аккаунт не добавлен.');
+        logError('Токен не был получен за 5 минут. Войдите в Qwen во вкладке OpenMinis и повторите: npm run login');
         await shutdownBrowser();
         return null;
     }
@@ -95,13 +94,14 @@ export async function reloginAccountInteractive() {
 
     logInfo(`Повторная авторизация для ${account.id}`);
     logInfo(formatForgetMeAiWatermark());
-    const ok = await initBrowser(true, true);
+    logInfo('Вкладка откроется на переднем плане — войдите в Qwen, ожидание до 5 минут.');
+    const ok = await initBrowser(true);
     if (!ok) { logError('Не удалось запустить браузер.'); return; }
 
-    const token = await extractAuthToken(getBrowserContext(), true);
+    const token = await waitForLogin(300000);
     await shutdownBrowser();
 
-    if (!token) { logError('Не удалось извлечь токен.'); return; }
+    if (!token) { logError('Токен не получен: войдите в Qwen во вкладке OpenMinis и повторите.'); return; }
 
     markValid(account.id, token);
     fs.writeFileSync(path.resolve(__dirname, '..', '..', SESSION_DIR, ACCOUNTS_DIR, account.id, 'token.txt'), token, 'utf8');

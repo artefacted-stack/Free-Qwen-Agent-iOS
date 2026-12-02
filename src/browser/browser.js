@@ -3,7 +3,7 @@
 // already logged into, which is why risk control never fires.
 import { logInfo, logWarn } from '../logger/index.js';
 import { CHAT_PAGE_URL, PAGE_TIMEOUT } from '../config.js';
-import { action, evalJs, health, listTabs, navigate, pageInfo } from './minis.mjs';
+import { action, evalJs, health, listTabs, navigate, openVisibleTab, pageInfo, tabs as listOpenTabs } from './minis.mjs';
 
 export let isAuthenticated = false;
 let contextInstance = null;
@@ -105,7 +105,22 @@ export async function ensureBrowserConnection() {
   return true;
 }
 
-export async function initBrowser() {
+const CHAT_PROBE = 'const a = document.querySelector("textarea"); return JSON.stringify({ok: !!a, url: location.href});';
+const TOKEN_PROBE = 'return localStorage.getItem("token") || "";';
+
+function pageReady() {
+  try {
+    const probe = evalJs(CHAT_PROBE, { timeoutMs: 20000 });
+    return probe && probe.ok ? probe : null;
+  } catch {
+    return null;
+  }
+}
+
+// Brings an actual tab to the front before anything is driven. `navigate` on an
+// empty pool is what fails with NSURLErrorCancelled (-999): the app has no
+// WebView yet, so the load is cancelled before it starts.
+export async function initBrowser(forceVisible = false) {
   const h = health();
   if (!h.ok) {
     logWarn('minis-browser-use недоступен: ' + (h.message || h.code));
@@ -114,36 +129,83 @@ export async function initBrowser() {
   }
   setAuthenticationStatus(true);
   createContext();
-  const tabs = Array.isArray(h.tabs) ? h.tabs : [];
-  logInfo('OpenMinis: вкладок ' + tabs.length + ', транспорт — WKWebView');
+  const known = Array.isArray(h.tabs) ? h.tabs : [];
+  logInfo('OpenMinis: вкладок ' + known.length + ', транспорт — WKWebView');
 
-  let onChat = false;
-  try {
-    const probe = evalJs('const a = document.querySelector("textarea"); return JSON.stringify({ok: !!a, url: location.href});', { timeoutMs: 20000 });
-    onChat = !!(probe && probe.ok);
-    if (onChat) logInfo('OpenMinis: страница чата готова (' + String(probe.url || '').slice(0, 60) + ')');
-  } catch (e) {
-    logWarn('OpenMinis: страница не отвечает: ' + ((e && e.message) || e));
+  let probe = pageReady();
+  if (probe) {
+    logInfo('OpenMinis: страница чата готова (' + String(probe.url || '').slice(0, 60) + ')');
+    return true;
   }
 
-  if (!onChat) {
+  if (forceVisible || !known.length) {
+    logInfo('OpenMinis: открываю вкладку на переднем плане — ' + CHAT_PAGE_URL);
+  } else {
     logInfo('OpenMinis: открываю ' + CHAT_PAGE_URL);
-    navigate(CHAT_PAGE_URL);
-    const deadline = Date.now() + Math.min(PAGE_TIMEOUT, 45000);
-    while (Date.now() < deadline) {
-      await sleep(700);
-      try {
-        const probe = evalJs('const a = document.querySelector("textarea"); return JSON.stringify({ok: !!a});', { timeoutMs: 20000 });
-        if (probe && probe.ok) { onChat = true; break; }
-      } catch { /* page still loading */ }
+  }
+  try {
+    const opened = openVisibleTab(CHAT_PAGE_URL);
+    if (opened && opened.opened) logInfo('OpenMinis: вкладка создана, вкладок сейчас ' + listOpenTabs().length);
+  } catch (error) {
+    logWarn('OpenMinis: не удалось открыть вкладку: ' + ((error && error.message) || error));
+  }
+
+  const deadline = Date.now() + Math.min(PAGE_TIMEOUT, 60000);
+  let reopened = false;
+  while (Date.now() < deadline) {
+    await sleep(700);
+    probe = pageReady();
+    if (probe) {
+      logInfo('OpenMinis: страница чата готова (' + String(probe.url || '').slice(0, 60) + ')');
+      return true;
+    }
+    if (!reopened && Date.now() > deadline - 40000) {
+      reopened = true;
+      try { openVisibleTab(CHAT_PAGE_URL); } catch { /* still loading */ }
     }
   }
 
-  if (!onChat) {
-    logWarn('OpenMinis: поле ввода не найдено — вероятно, требуется вход в Qwen');
-    return true;
-  }
+  logWarn('OpenMinis: поле ввода не найдено — откройте вкладку браузера в приложении и войдите в Qwen');
   return true;
+}
+
+// Login helper: the user signs in in the visible tab, so the proxy waits for
+// the token instead of reading it once and giving up after two seconds.
+export async function waitForLogin(timeoutMs = 300000) {
+  const deadline = Date.now() + timeoutMs;
+  let lastReport = 0;
+  let failures = 0;
+  let reopened = false;
+
+  while (Date.now() < deadline) {
+    let token = '';
+    try {
+      const value = evalJs(TOKEN_PROBE, { timeoutMs: 20000 });
+      token = typeof value === 'string' ? value.trim() : '';
+      failures = 0;
+    } catch (error) {
+      failures += 1;
+      if (!reopened && failures >= 2) {
+        reopened = true;
+        logWarn('OpenMinis: вкладка не отвечает (' + ((error && error.message) || error).toString().slice(0, 80) + '), переоткрываю');
+        try { openVisibleTab(CHAT_PAGE_URL); } catch { /* the app owns the retry */ }
+      }
+    }
+
+    if (token.length > 20) {
+      logInfo('OpenMinis: вход выполнен, токен получен');
+      return token;
+    }
+
+    const waited = Math.round((timeoutMs - (deadline - Date.now())) / 1000);
+    if (waited - lastReport >= 15) {
+      lastReport = waited;
+      logInfo('OpenMinis: жду вход в Qwen в открытой вкладке… ' + waited + ' с');
+    }
+    await sleep(3000);
+  }
+
+  return null;
 }
 
 export async function restartBrowserInHeadlessMode() {

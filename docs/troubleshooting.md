@@ -61,3 +61,16 @@ carries the requested name, the answer comes from whatever the tab uses.
 
 **No conversation continuity.** Every OpenAI request opens a fresh chat on the Qwen side; a follow-up
 probe ("how many questions so far?") answers `1`.
+
+## `NSURLErrorDomain error -999` on login
+
+`-999` is `NSURLErrorCancelled`: WKWebView dropped the load, usually because the tab pool was
+empty and the app had no WebView to navigate. Since 0.6.1 the proxy creates the tab first
+(`new_tab`, foreground) and retries navigation twice, so a cold app recovers on its own.
+
+If it still fails:
+
+1. Open the in-app browser manually, then rerun `npm run login`.
+2. Check `minis-browser-use list_tabs` — an empty list means the app is not exposing a tab yet.
+3. Login waits 5 minutes for the token; a wrong tab (not `chat.qwen.ai`) is reported as
+   `поле ввода не найдено`.
