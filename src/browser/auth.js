@@ -2,11 +2,11 @@
 // There is no separate browser to log into: the user signs in inside the app,
 // and this module only watches that tab for a usable token.
 import { saveSession } from './session.js';
-import { setAuthenticationStatus, getAuthenticationStatus, restartBrowserInHeadlessMode, getBrowserContext } from './browser.js';
+import { setAuthenticationStatus, getAuthenticationStatus, getBrowserContext, restartBrowserInHeadlessMode } from './browser.js';
 import { extractAuthToken } from '../api/chat.js';
 import { logInfo, logError, logWarn } from '../logger/index.js';
-import { CHAT_PAGE_URL, AUTH_SIGNIN_URL, PAGE_TIMEOUT } from '../config.js';
-import { evalJs, navigate } from './minis.mjs';
+import { PAGE_TIMEOUT } from '../config.js';
+import { evalJs, tabs as listOpenTabs } from './minis.mjs';
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -14,7 +14,10 @@ const PROBE = 'const t = (function(){ try { return localStorage.getItem("token")
   + ' const a = document.querySelector("textarea");'
   + ' return JSON.stringify({token: t || "", input: !!a, url: location.href});';
 
+// Read-only: nothing here navigates. A call on an empty pool would make the app
+// create a tab, so the page is only touched when a tab already exists.
 function readPage() {
+  if (!listOpenTabs().length) return { token: '', input: false, url: '' };
   try {
     const r = evalJs(PROBE, { timeoutMs: 25000 });
     return r && typeof r === 'object' ? r : { token: '', input: false, url: '' };
@@ -52,10 +55,7 @@ export async function checkAuthentication() {
     if (getAuthenticationStatus()) return true;
     logInfo('Проверка авторизации через OpenMinis...');
     let state = readPage();
-    if (!state.input && !state.token) {
-      navigate(CHAT_PAGE_URL);
-      state = await waitForToken(Math.min(PAGE_TIMEOUT, 30000));
-    }
+    if (!state.input && !state.token) state = await waitForToken(Math.min(PAGE_TIMEOUT, 20000));
     if (state.token) {
       logInfo('Авторизация обнаружена (токен в localStorage)');
       setAuthenticationStatus(true);
@@ -65,7 +65,7 @@ export async function checkAuthentication() {
       } catch (e) { logWarn('Не удалось обновить сессию: ' + ((e && e.message) || e)); }
       return true;
     }
-    logWarn('Токен не найден — нужен вход в Qwen в приложении OpenMinis');
+    logWarn('Токен не найден — открой chat.qwen.ai в браузере OpenMinis (в этом же чате) и войди');
     return false;
   } catch (e) {
     logError('Ошибка при проверке авторизации', e);
@@ -76,20 +76,17 @@ export async function checkAuthentication() {
 
 export async function startManualAuthentication(context, skipRestart = false) {
   try {
-    logInfo('Открываю страницу входа в браузере OpenMinis: ' + AUTH_SIGNIN_URL);
-    navigate(AUTH_SIGNIN_URL);
     process.stdout.write([
       '------------------------------------------------------',
       '               НЕОБХОДИМА АВТОРИЗАЦИЯ',
       '------------------------------------------------------',
-      '1. Войдите в Qwen в браузере приложения OpenMinis',
-      '2. Дождитесь, пока откроется чат',
-      '3. Нажмите ENTER в этой консоли',
+      '1. В OpenMinis открой браузер в этом чате',
+      '2. Перейди на https://chat.qwen.ai и войди в аккаунт',
+      '3. Вернись сюда и нажми ENTER',
       '------------------------------------------------------'
     ].join(String.fromCharCode(10)) + String.fromCharCode(10));
-    await promptUser('После успешной авторизации нажмите ENTER для продолжения...');
+    await promptUser('После входа нажмите ENTER для продолжения...');
 
-    navigate(CHAT_PAGE_URL);
     const state = await waitForToken(Math.min(PAGE_TIMEOUT, 45000));
     if (state.token) {
       logInfo('Авторизация подтверждена.');
@@ -110,6 +107,7 @@ export async function startManualAuthentication(context, skipRestart = false) {
 }
 
 export async function checkVerification() {
+  if (!listOpenTabs().length) return false;
   try {
     const r = evalJs('return JSON.stringify({title: document.title});', { timeoutMs: 15000 });
     return !!(r && String(r.title || '').indexOf('Verification') >= 0);

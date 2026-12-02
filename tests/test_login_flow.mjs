@@ -40,6 +40,9 @@ try {
     minis.newTab('https://chat.qwen.ai/');
     const qwen = browser.qwenTabs();
     check('qwen_tab_found', qwen.length === 1, JSON.stringify(qwen).slice(0, 60));
+    check('tabs_parsed_from_text', minis.parseTabs('Open tabs:' + NL + '  Tab 2: Qwen \u2014 https://chat.qwen.ai/c/1 *')[0].id === 2);
+    check('tabs_parse_empty_reply', minis.parseTabs('No tabs open.').length === 0);
+    check('tabs_parse_agent_tag', minis.parseTabs('  Tab 1: x \u2014 https://example.com/ [agent deadbeef]')[0].url === 'https://example.com/');
 
     const session = browser.findQwenSession();
     check('session_found_in_tab', !!(session && session.token), session ? 'where=' + session.where : 'none');

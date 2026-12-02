@@ -115,6 +115,7 @@ No API key is required — put anything in `Authorization`.
 | `MINIS_CALL_TIMEOUT` | `50000` | per-call bound in ms |
 | `MINIS_TAB_ID` | active tab | pin a tab |
 | `MINIS_CALL_TIMEOUT` | `50000` | per-call bound |
+| `MINIS_DEBUG` | — | dump raw `list_tabs` / CLI errors to stderr |
 | `PAGE_POOL_SIZE` | `2` | chat tabs kept warm (memory) |
 | `BODY_LIMIT` | `8mb` | JSON body cap |
 | `LOG_TO_FILE` | off | write `logs/*.log` (slow on the sandbox FS) |

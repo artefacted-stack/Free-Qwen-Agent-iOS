@@ -127,9 +127,13 @@ const live = tokens.filter(isLive);
 
 const { health } = await import('../src/browser/minis.mjs');
 const minis = health();
-const tabCount = Array.isArray(minis.tabs) ? minis.tabs.length : 0;
+const tabList = Array.isArray(minis.tabs) ? minis.tabs : [];
+const tabCount = tabList.length;
+const qwenCount = tabList.filter((tab) => /qwen\.ai/i.test(String((tab && tab.url) || ''))).length;
 const cliLabel = process.env.MINIS_BROWSER_CLI ? path.basename(process.env.MINIS_BROWSER_CLI) : 'minis-browser-use';
-const minisLabel = minis.ok ? cliLabel + ' · ' + tabCount + ' tab(s)' : 'unavailable (' + (minis.code || 'error') + ')';
+const minisLabel = minis.ok
+  ? cliLabel + ' · ' + tabCount + ' tab(s)' + (tabCount ? ', Qwen: ' + qwenCount : '')
+  : 'unavailable (' + (minis.code || 'error') + ')';
 
 process.stdout.write(box([
   kv('bind', host + ':' + port),

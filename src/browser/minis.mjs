@@ -4,6 +4,19 @@
 import { spawnSync } from 'node:child_process';
 
 const CLI = process.env.MINIS_BROWSER_CLI || 'minis-browser-use';
+
+// The tab every later call lands on. Without it the app picks `selectedTabId`
+// or silently creates a default tab, so a request can drift to a blank page.
+let preferredTabId = null;
+
+export function setPreferredTab(id) {
+  const value = Number(id);
+  preferredTabId = Number.isFinite(value) ? value : null;
+}
+
+export function preferredTab() {
+  return preferredTabId;
+}
 const DEFAULT_TIMEOUT = Number(process.env.MINIS_CALL_TIMEOUT || 50000);
 const EVAL_TIMEOUT_CEILING = 44000;
 
@@ -69,8 +82,14 @@ function isCancelled(error) {
 
 // #245: a wedged tab pool makes calls hang; the app reclaims the tab and the
 // retry lands on a fresh WebView, so one transparent retry is worth it.
+const TABLESS_ACTIONS = new Set(['list_tabs', 'new_tab', 'close_tab', 'get_cookies', 'set_cookies']);
+
 export function action(name, params, opts = {}) {
-  const payload = JSON.stringify(Object.assign({ action: name }, params || {}));
+  const merged = Object.assign({ action: name }, params || {});
+  if (merged.tab_id == null && preferredTabId != null && !TABLESS_ACTIONS.has(name)) {
+    merged.tab_id = preferredTabId;
+  }
+  const payload = JSON.stringify(merged);
   const timeoutMs = Math.min(Number(opts.timeoutMs || DEFAULT_TIMEOUT), EVAL_TIMEOUT_CEILING + 5000);
   const retriable = name === 'execute_js' || name === 'navigate' || name === 'new_tab';
   const attempts = retriable ? 3 : 1;
@@ -97,10 +116,65 @@ export function evalJs(script, opts = {}) {
   try { return JSON.parse(text); } catch { return text; }
 }
 
-export function listTabs() {
+// OpenMinis 1.16 answers list_tabs with human text, not JSON:
+//   Open tabs:
+//     Tab 0: Qwen — https://chat.qwen.ai/ *        (* = selected tab)
+//   ...or "No tabs open." / "You have no tabs yet (limit 2 per agent)...".
+// Parsing it as an array is why the pool always looked empty, so the text
+// format is the primary path and JSON stays as a fallback for older builds.
+const TAB_LINE = /^\s*Tab\s+(\d+):\s*(.*)$/;
+const TAB_SEPARATOR = ' \u2014 ';
+
+function cleanTabUrl(value) {
+  return String(value || '')
+    .replace(/\s*\*\s*$/, '')
+    .replace(/\s*\[agent [^\]]*\]\s*$/, '')
+    .trim();
+}
+
+export function parseTabs(raw) {
+  const text = String(raw == null ? '' : raw);
+  if (!text.trim()) return [];
+  const head = text.trim();
+  if (head[0] === '[' || head[0] === '{') {
+    try {
+      const parsed = JSON.parse(head);
+      const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed.tabs) ? parsed.tabs : []);
+      return list.map((tab) => ({
+        id: Number(tab && (tab.id ?? tab.tab_id ?? tab.tabId)),
+        title: String((tab && tab.title) || ''),
+        url: cleanTabUrl(tab && tab.url),
+        active: !!(tab && tab.active)
+      })).filter((tab) => Number.isFinite(tab.id));
+    } catch {
+      /* fall through to the text format */
+    }
+  }
+  const tabs = [];
+  for (const line of text.split(/\r?\n/)) {
+    const match = TAB_LINE.exec(line);
+    if (!match) continue;
+    const rest = match[2].trim();
+    const active = /\*\s*$/.test(rest);
+    const cut = rest.lastIndexOf(TAB_SEPARATOR);
+    const title = cut >= 0 ? rest.slice(0, cut).trim() : '';
+    const url = cleanTabUrl(cut >= 0 ? rest.slice(cut + TAB_SEPARATOR.length) : rest);
+    tabs.push({ id: Number(match[1]), title, url: url === '(blank)' ? 'about:blank' : url, active });
+  }
+  return tabs;
+}
+
+export function listTabsRaw() {
   const data = action('list_tabs', {});
-  const raw = data && typeof data.text === 'string' ? data.text : '';
-  try { return JSON.parse(raw); } catch { return raw; }
+  return data && typeof data.text === 'string' ? data.text : '';
+}
+
+export function listTabs() {
+  const raw = listTabsRaw();
+  if (process.env.MINIS_DEBUG === '1') {
+    process.stderr.write('MINIS list_tabs raw: ' + JSON.stringify(raw) + String.fromCharCode(10));
+  }
+  return parseTabs(raw);
 }
 
 export function navigate(url, opts = {}) {
@@ -113,13 +187,16 @@ export function newTab(url) {
   return action('new_tab', url ? { url } : {});
 }
 
-// Tabs the app is willing to drive. list_tabs may fail while the app is
-// foregrounding the browser, so a failure is "no tabs", not an exception.
+// Tabs the app is willing to drive. list_tabs may fail while the app is busy,
+// so a failure is "no tabs", not an exception.
 export function tabs() {
   try {
     const list = listTabs();
     return Array.isArray(list) ? list : [];
-  } catch {
+  } catch (e) {
+    if (process.env.MINIS_DEBUG === '1') {
+      process.stderr.write('MINIS list_tabs failed: ' + String((e && e.message) || e) + String.fromCharCode(10));
+    }
     return [];
   }
 }

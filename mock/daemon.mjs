@@ -197,8 +197,14 @@ const server = http.createServer((req, res) => {
         return reply({ ok: true, text: 'navigated to ' + env.window.location.href, page_url: env.window.location.href });
       }
       if (action === 'list_tabs') {
-        if (!pool.tabOpen) return reply({ ok: true, text: JSON.stringify([]) });
-        return reply({ ok: true, text: JSON.stringify([{ id: 0, url: env.window.location.href, active: true }]) });
+        // Same human-readable format the app returns (1.16): tab lines are
+        // `Tab <id>: <title> — <url><marker>`.
+        if (!pool.tabOpen) return reply({ ok: true, text: 'No tabs open.' });
+        const url = env.window.location.href;
+        const blank = url === 'about:blank' || !url;
+        const title = /qwen\.ai/.test(url) ? 'Qwen' : '(untitled)';
+        const shown = blank ? '(blank)' : url;
+        return reply({ ok: true, text: 'Open tabs:' + NL + '  Tab 0: ' + title + ' \u2014 ' + shown + ' *' });
       }
       if (action === 'get_page_info') {
         return reply({ ok: true, text: 'url: ' + env.window.location.href + ' title: mock', page_url: env.window.location.href });

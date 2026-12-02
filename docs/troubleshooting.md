@@ -62,6 +62,31 @@ carries the requested name, the answer comes from whatever the tab uses.
 **No conversation continuity.** Every OpenAI request opens a fresh chat on the Qwen side; a follow-up
 probe ("how many questions so far?") answers `1`.
 
+## `list_tabs` looks empty / `0 tab(s)`
+
+OpenMinis answers `list_tabs` with **text**, not JSON:
+
+```
+Open tabs:
+  Tab 0: Qwen — https://chat.qwen.ai/ *      (* = the selected tab)
+```
+
+Older builds of this proxy parsed that as a JSON array, so every pool looked empty and login waited
+forever. Since 0.7.0 the text format is parsed directly (`minis.parseTabs`), `(blank)` is mapped to
+`about:blank`, and the `[agent …]` tag is stripped. If you want to see the raw reply:
+
+```sh
+MINIS_DEBUG=1 npm start
+```
+
+Two more app-side rules matter:
+
+- Each **chat** has its own tab pool. A tab opened from another chat (or from the standalone
+  browser sheet) is not visible to the shell of this chat — open the browser in the chat where the
+  terminal runs.
+- `Tab 0 … *` marks the selected tab. The proxy pins that id (`tab_id`) for every later call, so a
+  request cannot drift onto another tab.
+
 ## Login waits and finds nothing
 
 The proxy does not touch tabs: it lists them and reads the session from any tab on `chat.qwen.ai`.

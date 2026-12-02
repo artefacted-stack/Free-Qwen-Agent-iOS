@@ -3,7 +3,7 @@
 // already logged into, which is why risk control never fires.
 import { logInfo, logWarn } from '../logger/index.js';
 import { CHAT_PAGE_URL } from '../config.js';
-import { action, evalJs, health, listTabs, navigate, pageInfo, tabs as listOpenTabs } from './minis.mjs';
+import { MinisError, action, evalJs, health, listTabs, preferredTab, setPreferredTab, tabs as listOpenTabs } from './minis.mjs';
 
 export let isAuthenticated = false;
 let contextInstance = null;
@@ -31,23 +31,39 @@ function buildEvalScript(fn, arg) {
   ].join(String.fromCharCode(10));
 }
 
+// Nothing is ever created here. If the app exposes no tab we fail with an
+// instruction instead of letting execute_js spin up a blank default tab.
+function ensureDrivable() {
+  if (preferredTab() != null) return preferredTab();
+  const open = listOpenTabs();
+  const qwen = open.filter((tab) => QWEN_TAB.test(String((tab && tab.url) || '')));
+  const chosen = qwen[0] || open[0] || null;
+  if (!chosen) {
+    throw new MinisError('NO_TAB', 'в OpenMinis нет открытых вкладок — открой браузер в этом чате и зайди на chat.qwen.ai');
+  }
+  setPreferredTab(chosen.id);
+  return chosen.id;
+}
+
 function createMinisPage(meta) {
   let closed = false;
   const page = {
     kind: 'minis',
     meta: meta || {},
-    async goto(url) {
-      navigate(String(url));
+    // Navigation is the user's job now: going anywhere would move their tab and
+    // on a cold pool it dies with NSURLErrorCancelled (-999). The proxy only
+    // reads, so goto just pins the tab it found.
+    async goto() {
       closed = false;
+      ensureDrivable();
       return null;
     },
     async reload() {
-      const info = pageInfo();
-      const found = String((info && info.text) || '').match(/https?:\/\/[^\s"']+/);
-      navigate(found ? found[0] : CHAT_PAGE_URL);
+      ensureDrivable();
       return null;
     },
     async evaluate(fn, arg) {
+      ensureDrivable();
       return evalJs(buildEvalScript(fn, arg), { timeoutMs: 30000 });
     },
     // Kept for API compatibility: OpenMinis execute_js returns once, so a
@@ -130,7 +146,7 @@ const SESSION_PROBE = [
   'return JSON.stringify(out);'
 ].join(String.fromCharCode(10));
 
-const QWEN_TAB = /^https?:\/\/([a-z0-9-]+\.)*qwen\.ai\//i;
+const QWEN_TAB = /^https?:\/\/([a-z0-9-]+\.)*qwen\.ai(?:[/:?#]|$)/i;
 
 function unwrap(value) {
   let depth = 0;
@@ -176,10 +192,22 @@ function readSession(tabId) {
 }
 
 // Looks for a Qwen session across all open tabs, not just the active one.
+// The current tab is probed first: that is one call and covers the common case
+// where the user is simply sitting on chat.qwen.ai.
 export function findQwenSession() {
+  if (!listOpenTabs().length) return null;
+  const current = readSession(undefined);
+  if (current && QWEN_TAB.test(current.url) && current.token) return current;
+
+  // Only look at tabs the app already lists: probing a tab that does not exist
+  // would make the app create one, which this proxy never does.
+
   for (const tab of qwenTabs()) {
     const found = readSession(tab.id);
-    if (found) return found;
+    if (found && found.token) {
+      setPreferredTab(found.tabId);
+      return found;
+    }
   }
   return null;
 }
@@ -189,8 +217,14 @@ function shortUrl(url) {
 }
 
 function announceIdle() {
-  logWarn('OpenMinis: вкладки chat.qwen.ai не видно — открой браузер в приложении и залогинься в Qwen');
-  logWarn('  1. в OpenMinis открой браузер и перейди на https://chat.qwen.ai');
+  const seen = listOpenTabs();
+  if (seen.length) {
+    logWarn('OpenMinis: вижу ' + seen.length + ' вкладк(и), но ни одна не на Qwen:');
+    for (const tab of seen.slice(0, 5)) logWarn('  · Tab ' + tab.id + ': ' + shortUrl(tab.url || 'about:blank'));
+  } else {
+    logWarn('OpenMinis: приложение не отдало ни одной вкладки');
+  }
+  logWarn('  1. открой браузер именно в ЭТОМ чате (где запущен терминал) и перейди на https://chat.qwen.ai');
   logWarn('  2. войди в аккаунт (это твой обычный вход в Qwen)');
   logWarn('  3. вернись в терминал — токен подхватится сам, перезапуск не нужен');
 }
@@ -227,7 +261,8 @@ export async function initBrowser(options = {}) {
   setAuthenticationStatus(true);
   createContext();
   const known = Array.isArray(h.tabs) ? h.tabs : [];
-  logInfo('OpenMinis: вкладок ' + known.length + ', транспорт — WKWebView');
+  const qwenCount = known.filter((tab) => QWEN_TAB.test(String((tab && tab.url) || ''))).length;
+  logInfo('OpenMinis: вкладок ' + known.length + ' (Qwen: ' + qwenCount + '), транспорт — WKWebView');
 
   // Start listening immediately: a missing tab is a message, not a reason to
   // block boot. The first request that needs the page reports it again.
