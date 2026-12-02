@@ -1,0 +1,43 @@
+{
+  "name": "free-qwen-agent-ios",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "description": "OpenAI-compatible Qwen chat and tool calling served from inside a real logged-in chat.qwen.ai page (no WAF defeat)",
+  "bin": {
+    "qwen-agent-proxy": "bin/cli.mjs"
+  },
+  "main": "index.js",
+  "engines": {
+    "node": ">=18.17"
+  },
+  "scripts": {
+    "start": "node bin/cli.mjs",
+    "login": "node bin/cli.mjs --login",
+    "auth": "node scripts/auth.js",
+    "models:sync": "node scripts/sync_models.js",
+    "smoke": "node scripts/smoke_test.js",
+    "ui:publish": "sh tools/publish.sh",
+    "ui:patch": "node tools/patch_ui.mjs",
+    "test": "node tests/test_v4.mjs && node tests/test_partial.mjs && node tests/test_rewrite.mjs && node tests/test_tools.mjs && node tests/test_toolleak.mjs"
+  },
+  "dependencies": {
+    "ali-oss": "^6.23.0",
+    "axios": "^1.9.0",
+    "body-parser": "^1.20.2",
+    "express": "^4.18.2",
+    "form-data": "^4.0.2",
+    "morgan": "^1.10.0",
+    "multer": "^2.0.0",
+    "node-fetch": "^3.3.2",
+    "openai": "^4.104.0",
+    "puppeteer": "^24.31.0",
+    "puppeteer-extra": "^3.3.6",
+    "puppeteer-extra-plugin-stealth": "^2.11.2",
+    "winston": "^3.17.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/artefacted-stack/Free-Qwen-Agent-iOS.git"
+  }
+}

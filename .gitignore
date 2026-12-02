@@ -1,0 +1,8 @@
+node_modules/
+session/
+logs/
+uploads/
+.env
+.DS_Store
+*.log
+src/Authorization.txt

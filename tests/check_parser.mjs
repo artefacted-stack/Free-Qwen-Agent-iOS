@@ -1,0 +1,10 @@
+const raw = String.fromCharCode(96, 96, 96) + 'json\n{"tool_calls":[{"name":"get_weather","arguments":{"city":"Berlin"}}]}\n' + String.fromCharCode(96, 96, 96);
+const fence = new RegExp('^' + String.fromCharCode(96, 96, 96) + '(?:json)?\\s*([\\s\\S]*?)\\s*' + String.fromCharCode(96, 96, 96) + '$', 'i');
+let t = raw.trim();
+const f = t.match(fence);
+if (f) t = f[1].trim();
+const a = t.indexOf('{');
+const b = t.lastIndexOf('}');
+if (a > 0 || (a >= 0 && b > a)) t = t.slice(a, b + 1);
+const o = JSON.parse(t);
+process.stdout.write('parser_name=' + o.tool_calls[0].name + ' args=' + JSON.stringify(o.tool_calls[0].arguments) + String.fromCharCode(10));
