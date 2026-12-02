@@ -709,11 +709,22 @@ async function executeApiRequest(page, apiUrl, payload, token, onChunk = null) {
                 headers['Authorization'] = `Bearer ${t}`;
             }
 
-            const response = await fetch(data.apiUrl, {
-                method: 'POST',
-                headers,
-                body: JSON.stringify(data.payload)
-            });
+            const sendOptions = { method: 'POST', headers, body: JSON.stringify(data.payload) };
+            const sendOnce = async (attempt) => {
+                try {
+                    return { response: await fetch(data.apiUrl, sendOptions) };
+                } catch (error) {
+                    const message = String(error);
+                    if (attempt > 0 || !/Load failed|Failed to fetch|NetworkError|network connection/i.test(message)) {
+                        return { error };
+                    }
+                    await new Promise((resolve) => setTimeout(resolve, 800));
+                    return sendOnce(attempt + 1);
+                }
+            };
+            const attempt = await sendOnce(0);
+            if (attempt.error) return { success: false, error: String(attempt.error) };
+            const response = attempt.response;
 
             if (response.ok) {
                 if (data.payload.stream === false) {
@@ -1179,18 +1190,31 @@ export async function createChatV2(model = DEFAULT_MODEL, title = 'Новый ч
         const requestBody = { apiUrl: CREATE_CHAT_URL, payload, token: cleanToken(authToken), headers: loadBaxiaHeaders() || null };
 
         const result = await page.evaluate(async (data) => {
-            try {
-                const headers = { 'Content-Type': 'application/json', 'Authorization': `Bearer ${data.token}` };
-                if (data.headers) {
-                    for (const [k, v] of Object.entries(data.headers)) headers[k] = v;
-                    headers['X-Request-Id'] = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
-                    headers['Authorization'] = `Bearer ${data.token}`;
+            const headers = { 'Content-Type': 'application/json', 'Authorization': `Bearer ${data.token}` };
+            if (data.headers) {
+                for (const [k, v] of Object.entries(data.headers)) headers[k] = v;
+                headers['X-Request-Id'] = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
+                headers['Authorization'] = `Bearer ${data.token}`;
+            }
+            const options = { method: 'POST', headers, body: JSON.stringify(data.payload) };
+            // WebKit aborts a fetch that starts while the tab is still navigating
+            // and reports "TypeError: Load failed" — retry once before giving up.
+            const call = async (attempt) => {
+                try {
+                    return { response: await fetch(data.apiUrl, options) };
+                } catch (error) {
+                    const message = String(error);
+                    if (attempt > 0 || !/Load failed|Failed to fetch|NetworkError|network connection/i.test(message)) {
+                        return { error };
+                    }
+                    await new Promise((resolve) => setTimeout(resolve, 800));
+                    return call(attempt + 1);
                 }
-                const response = await fetch(data.apiUrl, {
-                    method: 'POST',
-                    headers,
-                    body: JSON.stringify(data.payload)
-                });
+            };
+            const attempt = await call(0);
+            if (attempt.error) return { success: false, error: String(attempt.error) };
+            const response = attempt.response;
+            try {
                 if (response.ok) return { success: true, data: await response.json() };
                 return { success: false, status: response.status, errorBody: await response.text() };
             } catch (error) {

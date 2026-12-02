@@ -1,6 +1,6 @@
 {
   "name": "free-qwen-agent-ios",
-  "version": "0.7.4",
+  "version": "0.7.5",
   "private": true,
   "type": "module",
   "description": "OpenAI-compatible Qwen proxy for OpenMinis: drives the app WKWebView through minis-browser-use. Zero runtime dependencies, no puppeteer",
@@ -18,7 +18,7 @@
     "models:sync": "node scripts/sync_models.js",
     "smoke": "node scripts/smoke_test.js",
     "mock": "node mock/daemon.mjs",
-    "test": "node tests/test_http_shim.mjs && node tests/test_login_flow.mjs && node tests/test_cli_contract.mjs && node tests/test_tools.mjs && node tests/test_minis_transport.mjs && node tests/test_server_e2e.mjs"
+    "test": "node tests/test_http_shim.mjs && node tests/test_login_flow.mjs && node tests/test_cli_contract.mjs && node tests/test_tools.mjs && node tests/test_minis_transport.mjs && node tests/test_load_failed.mjs && node tests/test_server_e2e.mjs"
   },
   "repository": {
     "type": "git",

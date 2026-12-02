@@ -116,8 +116,17 @@ const fakeResponse = (status, body) => ({
   text: async () => (typeof body === 'string' ? body : JSON.stringify(body)),
   clone() { return fakeResponse(status, body); }
 });
+// MOCK_LOAD_FAILS=1: the first API call throws exactly what WebKit throws when
+// a fetch starts while the tab is still navigating.
+const loadFails = Number(process.env.MOCK_LOAD_FAILS || 0);
+const loadFailSeen = new Set();
+
 env.window.fetch = async (url, init) => {
   const u = String(url || '');
+  if (loadFails > 0 && !loadFailSeen.has(u) && !/^minis:/.test(u)) {
+    loadFailSeen.add(u);
+    throw new TypeError('Load failed');
+  }
   if (u.indexOf('/chats/new') >= 0) {
     return fakeResponse(200, { success: true, request_id: 'mock-req', data: { id: 'mock-chat-1' } });
   }

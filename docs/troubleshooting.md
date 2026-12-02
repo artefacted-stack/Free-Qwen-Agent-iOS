@@ -108,6 +108,13 @@ OpenMinis: вкладка на странице входа Qwen — нужен �
 OpenMinis: токен получен (localStorage.token)
 ```
 
+## `Не удалось создать чат: TypeError: Load failed`
+
+That is WebKit, not the network: a fetch issued while the tab is still navigating gets cancelled and
+the page sees `Load failed`. Since 0.7.5 the proxy waits for a loaded document (`waitForPageReady`)
+and retries the call once inside the page. If it persists, the tab is on the wrong origin — check
+`list_tabs` and make sure the page is `https://chat.qwen.ai/`, not `about:blank`.
+
 ## A chat request fails with `нет открытых вкладок`
 
 The app releases tabs when the process that used them exits, so a server started in a new process can

@@ -14,6 +14,9 @@ let contextInstance = null;
 // needed re-open — exactly this tab instead of piling up new ones.
 let ownTabId = null;
 let ownTabUrl = CHAT_PAGE_URL;
+// Tab id whose page is known to be loaded. A fetch started while the tab is
+// still navigating is aborted by WebKit and surfaces as "TypeError: Load failed".
+let readyTabId = null;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -76,12 +79,35 @@ function isStaleTabError(error) {
 function forgetTab() {
   setPreferredTab(null);
   ownTabId = null;
+  readyTabId = null;
+}
+
+// Waits until the pinned tab has a live Qwen document. Without this the first
+// request after a tab is created races the navigation and dies with
+// "TypeError: Load failed" instead of reaching the server.
+async function waitForPageReady(timeoutMs = 25000) {
+  const deadline = Date.now() + timeoutMs;
+  let last = null;
+  while (Date.now() < deadline) {
+    const target = preferredTab();
+    if (target == null) return null;
+    const state = pageState();
+    if (state && QWEN_TAB.test(state.url) && state.ready !== 'loading') {
+      readyTabId = target;
+      if (last !== state.url) logInfo('OpenMinis: страница готова (' + shortUrl(state.url) + ')');
+      return state;
+    }
+    last = state ? state.url : null;
+    await sleep(400);
+  }
+  return null;
 }
 
 // Runs a script in the pinned tab; if that tab is gone, pins a live one (opening
 // it when allowed) and retries once.
-function evaluateInTab(script) {
+async function evaluateInTab(script) {
   ensureDrivable();
+  if (readyTabId !== preferredTab()) await waitForPageReady();
   try {
     return evalJs(script, { timeoutMs: 30000 });
   } catch (error) {
@@ -89,6 +115,7 @@ function evaluateInTab(script) {
     logWarn('OpenMinis: вкладка пропала (' + String((error && error.message) || error).slice(0, 60) + '), беру/создаю заново');
     forgetTab();
     ensureDrivable();
+    await waitForPageReady();
     return evalJs(script, { timeoutMs: 30000 });
   }
 }
@@ -111,7 +138,7 @@ function createMinisPage(meta) {
       return null;
     },
     async evaluate(fn, arg) {
-      return evaluateInTab(buildEvalScript(fn, arg));
+      return await evaluateInTab(buildEvalScript(fn, arg));
     },
     // Kept for API compatibility: OpenMinis execute_js returns once, so a
     // "stream" is a single delivery. The chat transport does not use it.

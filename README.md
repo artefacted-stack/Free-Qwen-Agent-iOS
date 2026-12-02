@@ -210,6 +210,19 @@ footer is stripped at the transport boundary (`stripTabFooter` in `src/browser/m
 token is normalised by `cleanToken` in `src/utils/token.js` before it is stored or used. The mock
 appends the footer on purpose so the parsers cannot regress.
 
+## `TypeError: Load failed`
+
+WebKit cancels a `fetch` that starts while its tab is still navigating, and the page reports it as
+`TypeError: Load failed`. Two guards:
+
+- the pinned tab must have a loaded Qwen document before any call is made (`waitForPageReady`), so a
+  freshly created tab is not raced;
+- `POST /chats/new` and `POST /chat/completions` retry once inside the page when the failure looks
+  like a cancelled request (`Load failed`, `Failed to fetch`, `NetworkError`).
+
+`tests/test_load_failed.mjs` reproduces it: the mock throws `Load failed` once per endpoint and the
+chat completion still returns 200 with the exact answer.
+
 ## Known limits
 
 - **`QWEN_LIVE=1` can duplicate text.** If the SPA rewrites its answer mid-stream, bytes already sent
