@@ -9,13 +9,16 @@ if [ -z "$DEST" ]; then echo "usage: sh tools/publish.sh <served-dir>"; exit 2; 
 mkdir -p "$DEST" || exit 1
 
 cp "$ROOT/src/browser/uiChat.mjs" "$DEST/uiChat.mjs" || exit 1
+cp "$ROOT/src/browser/minis.mjs"   "$DEST/minis.mjs" || exit 1
 cp "$ROOT/tools/install_ui.sh"    "$DEST/install_ui.sh" || exit 1
 cp "$ROOT/tools/patch_ui.mjs"     "$DEST/patch_ui.mjs" || exit 1
 
 UI=$(md5sum "$DEST/uiChat.mjs" | cut -d' ' -f1)
+MN=$(md5sum "$DEST/minis.mjs" | cut -d' ' -f1)
 PT=$(md5sum "$DEST/patch_ui.mjs" | cut -d' ' -f1)
 echo "published_to=$DEST"
 echo "uiChat_md5=$UI"
+echo "minis_md5=$MN"
 echo "patch_md5=$PT"
 
 PIN_UI=$(grep -o 'EXPECT_UI="[0-9a-f]*"' "$DEST/install_ui.sh" | tr -d '"' | cut -d= -f2)
@@ -25,7 +28,7 @@ if [ "$PIN_PT" != "$PT" ]; then echo "WARN_PIN_PATCH pinned=$PIN_PT served=$PT";
 
 TUN="${QWEN_TUN:-}"
 if [ -n "$TUN" ]; then
-  for f in uiChat.mjs install_ui.sh patch_ui.mjs; do
+  for f in uiChat.mjs minis.mjs install_ui.sh patch_ui.mjs; do
     i=0
     while [ "$i" -lt 5 ]; do
       if curl --http1.1 -fsSL --retry 3 --max-time 60 "$TUN/$f" -o /tmp/_pub.bin 2>/dev/null; then

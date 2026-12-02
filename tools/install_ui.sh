@@ -3,7 +3,8 @@ set -u
 REPO="${QWEN_REPO:-$HOME/FreeQwenApi}"
 TUN="${QWEN_TUN:-https://tear-club-scene-latina.trycloudflare.com}"
 DRY="${DRY:-0}"
-EXPECT_UI="e6117b79112be245bfb9573d9c3cf1d3"
+EXPECT_UI="5e619acb68b30a77ee559aa4127886e6"
+EXPECT_MINIS="161968e76de94e415b0ae1663153774a"
 EXPECT_PATCH="3c9c44d643842fb363f7b8568f9f99dc"
 PORT_="${PORT:-3264}"
 
@@ -21,6 +22,9 @@ fetch() {
 fetch "$TUN/uiChat.mjs" "$REPO/src/browser/uiChat.mjs" || { echo "FAIL_DL_UI"; exit 1; }
 echo "uiChat_md5=$(md5sum "$REPO/src/browser/uiChat.mjs" | cut -d' ' -f1)"
 echo "want_ui=$EXPECT_UI"
+fetch "$TUN/minis.mjs" "$REPO/src/browser/minis.mjs" || { echo "FAIL_DL_MINIS"; exit 1; }
+echo "minis_md5=$(md5sum "$REPO/src/browser/minis.mjs" | cut -d' ' -f1)"
+echo "want_minis=$EXPECT_MINIS"
 
 HAVE_PATCH=$(grep -c QWEN_UI_TRANSPORT "$REPO/src/api/chat.js")
 echo "patch_present=$HAVE_PATCH"
