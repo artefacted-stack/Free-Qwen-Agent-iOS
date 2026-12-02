@@ -7,6 +7,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { logInfo, logError, logWarn, logDebug, logRaw } from '../logger/index.js';
+import { cleanToken } from '../utils/token.js';
 import crypto from 'crypto';
 import {
     CHAT_API_URL, CREATE_CHAT_URL, CHAT_PAGE_URL, TASK_STATUS_URL,
@@ -94,7 +95,7 @@ export const pagePool = {
 
         if (!authToken) {
             try {
-                authToken = await newPage.evaluate(() => localStorage.getItem('token'));
+                authToken = cleanToken(await newPage.evaluate(() => localStorage.getItem('token')));
                 logInfo('Токен авторизации получен из браузера');
                 if (authToken) {
                     saveAuthToken(authToken);
@@ -211,7 +212,7 @@ export async function extractAuthToken(context, forceRefresh = false) {
             if (shouldClosePage) await page.close();
 
             if (newToken) {
-                authToken = newToken;
+                authToken = cleanToken(newToken);
                 logInfo('Токен авторизации успешно извлечен');
                 saveAuthToken(authToken);
                 return authToken;
@@ -314,7 +315,7 @@ function validateAndPrepareMessage(message) {
 async function resolveAuthToken(browserContext) {
     const tokenObj = await getAvailableToken();
     if (tokenObj && tokenObj.token) {
-        authToken = tokenObj.token;
+        authToken = cleanToken(tokenObj.token);
         logInfo(`Используется аккаунт: ${tokenObj.id}`);
         return tokenObj;
     }
@@ -332,7 +333,7 @@ async function resolveAuthToken(browserContext) {
 
     if (!authToken) {
         logInfo('Получение токена авторизации...');
-        authToken = await extractAuthToken(browserContext);
+        authToken = cleanToken(await extractAuthToken(browserContext));
     }
 
     return authToken ? { id: 'browser', token: authToken } : null;
@@ -582,7 +583,7 @@ async function syncTokenFromPage(page, tokenObj = null) {
     try {
         const fresh = await page.evaluate(() => localStorage.getItem('token'));
         if (!fresh || fresh === authToken) return;
-        authToken = fresh;
+        authToken = cleanToken(fresh);
         saveAuthToken(fresh);
         if (tokenObj?.id) {
             const { markValid } = await import('./tokenManager.js');
@@ -940,7 +941,7 @@ export async function sendMessage(message, model = DEFAULT_MODEL, chatId = null,
 
         if (!authToken) {
             logWarn('Токен отсутствует перед отправкой запроса');
-            authToken = await page.evaluate(() => localStorage.getItem('token'));
+            authToken = cleanToken(await page.evaluate(() => localStorage.getItem('token')));
             if (!authToken) return { error: 'Токен авторизации не найден. Требуется перезапуск в ручном режиме.', chatId };
             saveAuthToken(authToken);
         }
@@ -1175,7 +1176,7 @@ export async function createChatV2(model = DEFAULT_MODEL, title = 'Новый ч
         await syncTokenFromPage(page, tokenObj);
 
         const payload = { title, models: [model], chat_mode: 'normal', chat_type: chatType, timestamp: Date.now() };
-        const requestBody = { apiUrl: CREATE_CHAT_URL, payload, token: authToken, headers: loadBaxiaHeaders() || null };
+        const requestBody = { apiUrl: CREATE_CHAT_URL, payload, token: cleanToken(authToken), headers: loadBaxiaHeaders() || null };
 
         const result = await page.evaluate(async (data) => {
             try {
@@ -1215,7 +1216,7 @@ export async function createChatV2(model = DEFAULT_MODEL, title = 'Новый ч
         const cleanError = isTransient
             ? `Qwen API недоступен (${result.status}). Повторите позже.`
             : (result.errorBody || result.error || 'Неизвестная ошибка');
-        logError(`Ошибка при создании чата: ${result.status || 'unknown'} (попытка ${retryCount + 1})`);
+        logError(`Ошибка при создании чата: ${result.status || 'unknown'} (попытка ${retryCount + 1}): ${String(cleanError).slice(0, 300)}`);
         return { error: cleanError };
     } catch (error) {
         logError('Ошибка при создании чата', error);

@@ -3,6 +3,7 @@
 // already logged into, which is why risk control never fires.
 import { logInfo, logWarn } from '../logger/index.js';
 import { CHAT_PAGE_URL } from '../config.js';
+import { cleanToken } from '../utils/token.js';
 import { MinisError, action, evalJs, health, listTabs, openTab, preferredTab, setPreferredTab, tabs as listOpenTabs } from './minis.mjs';
 
 export let isAuthenticated = false;
@@ -216,7 +217,7 @@ export function findQwenSession() {
     const found = readSession(tab.id);
     if (found && found.token) {
       setPreferredTab(found.tabId);
-      return found;
+      return Object.assign({}, found, { token: cleanToken(found.token) });
     }
   }
   return null;
@@ -368,7 +369,7 @@ export async function waitForLogin(timeoutMs = 600000) {
     const session = findQwenSession();
     if (session) {
       logInfo('OpenMinis: токен получен (' + (session.where || 'localStorage') + ')');
-      return session.token;
+      return cleanToken(session.token);
     }
 
     // Say what the tab is doing: a login screen and a stalled load look the same

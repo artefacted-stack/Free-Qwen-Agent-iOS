@@ -199,6 +199,15 @@ tests/test_minis_transport.mjs  grow / newnode / rewrite / live / tooljson / nat
 tests/test_server_e2e.mjs       real server + mock CLI: HTTP 200, exact text, exact stream
 ```
 
+## Transport quirk: the app stamps `tab_id`
+
+Every tab-contextual result gets `  tab_id: <N>` appended to its text
+(`BrowserTabPool.stampTabId`). Left in place it corrupts JSON replies and credentials —
+`Authorization: Bearer eyJ…  tab_id: 0` is rejected by `fetch` before it leaves the phone. The
+footer is stripped at the transport boundary (`stripTabFooter` in `src/browser/minis.mjs`), and every
+token is normalised by `cleanToken` in `src/utils/token.js` before it is stored or used. The mock
+appends the footer on purpose so the parsers cannot regress.
+
 ## Known limits
 
 - **`QWEN_LIVE=1` can duplicate text.** If the SPA rewrites its answer mid-stream, bytes already sent

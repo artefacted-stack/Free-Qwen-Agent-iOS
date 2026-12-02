@@ -20,6 +20,22 @@ export function preferredTab() {
 const DEFAULT_TIMEOUT = Number(process.env.MINIS_CALL_TIMEOUT || 50000);
 const EVAL_TIMEOUT_CEILING = 44000;
 
+// [T-ios-browser-result-tab-id] The pool appends `  tab_id: <N>` to the text of
+// every tab-contextual result, including execute_js. Left in place it corrupts
+// JSON payloads and credentials ("Bearer eyJ…  tab_id: 0" is rejected by fetch),
+// so the footer is removed at the transport boundary for every action.
+const TAB_FOOTER = /\n?\s*tab_id:\s*-?\d+\s*$/;
+
+export function stripTabFooter(value) {
+  let text = String(value == null ? '' : value);
+  for (let i = 0; i < 3; i++) {
+    const next = text.replace(TAB_FOOTER, '');
+    if (next === text) break;
+    text = next;
+  }
+  return text;
+}
+
 export class MinisError extends Error {
   constructor(code, message, meta) {
     super(message);
@@ -61,7 +77,9 @@ function runOnce(args, timeoutMs) {
     const e = env.error || {};
     throw new MinisError('CLI_ERROR_' + String(e.code || 'unknown'), String(e.message || 'browser action failed'), { action: env.action });
   }
-  return (env && env.data) || {};
+  const data = (env && env.data) || {};
+  if (typeof data.text === 'string') data.text = stripTabFooter(data.text);
+  return data;
 }
 
 // Sync backoff without a timer: spawnSync blocks the loop anyway.

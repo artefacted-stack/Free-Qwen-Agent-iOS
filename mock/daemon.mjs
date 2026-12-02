@@ -23,6 +23,14 @@ const hangMs = Number(process.env.MOCK_HANG_MS || 0);
 const coldStart = /^(1|true|yes|on)$/i.test(String(process.env.MOCK_COLD_START || ''));
 const pool = { tabOpen: !coldStart };
 const CANCELLED = 'The operation couldn\u2019t be completed. (NSURLErrorDomain error -999.)';
+// [T-ios-browser-result-tab-id] The app stamps `  tab_id: N` onto the text of
+// every tab-contextual result. Reproduce it, or a parser that forgets to strip
+// it looks correct here and corrupts credentials on the device.
+const stampTab = (obj) => {
+  if (!obj || typeof obj.text !== 'string' || obj.text.includes('tab_id:')) return obj;
+  const needsNewline = obj.text.length > 0 && !obj.text.endsWith(NL);
+  return Object.assign({}, obj, { text: obj.text + (needsNewline ? NL : '') + '  tab_id: 0', tab_id: 0 });
+};
 
 function sseChunk(obj) {
   return 'data: ' + JSON.stringify(obj) + NL + NL;
@@ -188,13 +196,13 @@ const server = http.createServer((req, res) => {
       }
       if (action === 'execute_js') {
         const out = await executeScript(String(input.script || ''));
-        return reply(out);
+        return reply(stampTab(out));
       }
       if (action === 'navigate') {
         env.window.location.href = String(input.url || 'about:blank');
         scenario.startedAt = 0;
         rebuild();
-        return reply({ ok: true, text: 'navigated to ' + env.window.location.href, page_url: env.window.location.href });
+        return reply(stampTab({ ok: true, text: 'navigated to ' + env.window.location.href, page_url: env.window.location.href }));
       }
       if (action === 'list_tabs') {
         // Same human-readable format the app returns (1.16): tab lines are

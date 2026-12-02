@@ -3,6 +3,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { logError } from '../logger/index.js';
 import { SESSION_DIR, ACCOUNTS_DIR, RATE_LIMIT_HOURS } from '../config.js';
+import { cleanToken } from '../utils/token.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -18,6 +19,14 @@ function ensureSessionDir() {
 }
 
 export function loadTokens() {
+    const tokens = readTokensFile();
+    for (const entry of tokens) {
+        if (entry && typeof entry.token === 'string') entry.token = cleanToken(entry.token);
+    }
+    return tokens;
+}
+
+function readTokensFile() {
     ensureSessionDir();
     if (!fs.existsSync(TOKENS_FILE)) return [];
     try {
@@ -29,6 +38,11 @@ export function loadTokens() {
 }
 
 export function saveTokens(tokens) {
+    if (Array.isArray(tokens)) {
+        for (const entry of tokens) {
+            if (entry && typeof entry.token === 'string') entry.token = cleanToken(entry.token);
+        }
+    }
     ensureSessionDir();
     try {
         fs.writeFileSync(TOKENS_FILE, JSON.stringify(tokens, null, 2), 'utf8');

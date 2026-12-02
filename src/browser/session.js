@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { cleanToken } from '../utils/token.js';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { logInfo, logError, logWarn } from '../logger/index.js';
@@ -109,8 +110,9 @@ export function hasSession(accountId = null) {
 export function saveAuthToken(token) {
     try {
         initSessionDirectory();
-        if (token) {
-            fs.writeFileSync(TOKEN_FILE, token, 'utf8');
+        const clean = cleanToken(token);
+        if (clean) {
+            fs.writeFileSync(TOKEN_FILE, clean, 'utf8');
             logInfo('Токен авторизации сохранен');
             return true;
         }
@@ -123,7 +125,7 @@ export function saveAuthToken(token) {
 export function loadAuthToken() {
     try {
         if (fs.existsSync(TOKEN_FILE)) {
-            const token = fs.readFileSync(TOKEN_FILE, 'utf8');
+            const token = cleanToken(fs.readFileSync(TOKEN_FILE, 'utf8'));
             logInfo('Токен авторизации загружен');
             return token;
         }

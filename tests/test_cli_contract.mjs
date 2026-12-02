@@ -26,13 +26,15 @@ const run = (args, extraEnv) => spawnSync(CLI, args, { encoding: 'utf8', env: Ob
   check('envelope_ok', envl.ok === true);
   check('envelope_tool', envl.tool === 'minis-browser-use');
   check('envelope_action', envl.action === 'execute_js');
-  check('envelope_data_text', envl.data && envl.data.text === '{"v":1}');
+  // The app stamps `  tab_id: N` onto every tab-contextual result; the raw CLI
+  // envelope keeps it, the transport (src/browser/minis.mjs) strips it.
+  check('envelope_data_text', envl.data && envl.data.text === '{"v":1}' + NL + '  tab_id: 0');
   check('exit_zero', r.status === 0);
 }
 {
   const r = run(['execute_js', '--script', 'return JSON.stringify({v:2})']);
   const envl = JSON.parse(r.stdout);
-  check('subcommand_form', envl.ok === true && JSON.parse(envl.data.text).v === 2);
+  check('subcommand_form', envl.ok === true && JSON.parse(envl.data.text.split(NL)[0]).v === 2);
 }
 {
   const r = run(['-q', '--json', '{"action":"get_page_info"}']);

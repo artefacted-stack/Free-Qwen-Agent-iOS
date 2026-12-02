@@ -62,6 +62,12 @@ try {
     const openedAgain = minis.openTab('https://chat.qwen.ai/');
     check('open_tab_reply_parsed', openedAgain.id === 0, 'id=' + openedAgain.id);
 
+    // The app appends `  tab_id: N` to execute_js output; a token must come out
+    // clean or fetch rejects the Authorization header outright.
+    const stamped = minis.evalJs('return localStorage.getItem("token");', { timeoutMs: 10000 });
+    check('token_survives_tab_footer', stamped === TOKEN, 'len=' + String(stamped || '').length);
+    check('footer_stripper', minis.stripTabFooter('{"a":1}' + NL + '  tab_id: 7') === '{"a":1}');
+
     check('tabs_parsed_from_text', minis.parseTabs('Open tabs:' + NL + '  Tab 2: Qwen \u2014 https://chat.qwen.ai/c/1 *')[0].id === 2);
     check('tabs_parse_empty_reply', minis.parseTabs('No tabs open.').length === 0);
     check('tabs_parse_agent_tag', minis.parseTabs('  Tab 1: x \u2014 https://example.com/ [agent deadbeef]')[0].url === 'https://example.com/');
