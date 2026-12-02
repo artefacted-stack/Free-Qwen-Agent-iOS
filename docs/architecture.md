@@ -1,24 +1,14 @@
 # Architecture
 
-## Why this exists
+## Why the page and not HTTP
 
-`chat.qwen.ai` sits behind Aliyun Baxia. A scripted client that posts to
-`POST /api/v2/chat/completions` with plain HTTP gets a risk-control page instead of an answer:
+A scripted POST to `/api/v2/chat/completions` is answered by Aliyun Baxia with
+`FAIL_SYS_USER_VALIDATE` / `RGV587_ERROR::SM` / `_____tmd_____/punish`. The page signs its own
+requests (`bx-ua`, `bx-umidtoken`, `aliyungf_tc`), so the proxy asks the page to do the work instead
+of imitating it. Nothing here solves a challenge or reimplements a signature.
 
-```
-FAIL_SYS_USER_VALIDATE
-RGV587_ERROR::SM
-_____tmd_____/punish?x5secdata=…
-```
-
-The punish body is ~380 bytes, and the guarding cookies (`aliyungf_tc`, `acw_tc`) plus the
-`bx-ua` / `bx-umidtoken` headers are produced by the SPA's own JavaScript
-(`window.baxiaCommon.getUA()`, `window.__awsc_et__.getETToken()`). Nothing here re-implements that.
-
-Upstream FreeQwenApi does not defeat the challenge either — it drives a real Chromium with a
-persistent logged-in profile and issues the fetch **from inside the loaded SPA**, so the page
-computes all signatures itself. This project implements the same idea on the device side, where a
-MiniS WKWebView already holds a logged-in Qwen session.
+There is no headless browser in this project: the page is the **OpenMinis WKWebView**, the one the
+user is signed into. That is also why the proxy is small — no Chromium, no stealth plugin, no CDP.
 
 ## Layers
 
@@ -26,83 +16,73 @@ MiniS WKWebView already holds a logged-in Qwen session.
 OpenAI client
   │  POST /api/chat/completions   (OpenAI schema)
   ▼
-qwen-api-proxy  src/api/chat.js
+index.js / src/api/routes.js                 express, streaming, error mapping
   │  buildCombinedTools / toolsToPrompt / applyToolPrompt
   │  const qwenTools = null            ← Qwen Chat web API has no tool schema
   ▼
-executeApiRequest(page, apiUrl, payload, token, onChunk)
-  │  ┌─────────────────────────────────────────────────────────────┐
-  │  │ patch: if (process.env.QWEN_UI_TRANSPORT === '1') {         │
-  │  │   const mod = await import('../browser/uiChat.mjs');        │
-  │  │   const ui  = await mod.uiChatComplete(page, payload, onChunk);
-  │  │   if (ui && ui.success) return ui;                          │
-  │  │ }                                                           │
-  │  └─────────────────────────────────────────────────────────────┘
+src/api/chat.js  executeApiRequest(page, apiUrl, payload, token, onChunk)
+  │  ┌───────────────────────────────────────────────────────────────┐
+  │  │ if (process.env.QWEN_UI_TRANSPORT === '1') {                  │
+  │  │   const ui = await mod.uiChatComplete(page, payload, onChunk); │
+  │  │   if (ui && ui.success) return ui;                            │
+  │  │ }                                                             │
+  │  └───────────────────────────────────────────────────────────────┘
   ▼
-src/browser/uiChat.mjs
-  ├── composePrompt(body)        flatten system_message + messages, append tool protocol
-  ├── nativeChat(...)            XHR/fetch body substitution inside the page
-  └── uiChat(...)                textarea + real Send click + leaf-node scraping
+src/browser/uiChat.mjs          step scripts + reconciliation (no browser API)
   ▼
-page.evaluateStream(driver, cfg, onChunk)   ← runs in the SPA context
+src/browser/minis.mjs           one `minis-browser-use` call per step
   ▼
-chat.qwen.ai SPA  →  signed request  →  model
+OpenMinis app  →  WKWebView (signed-in chat.qwen.ai)  →  model
 ```
 
-The patch is idempotent: `tools/patch_ui.mjs` checks for the `QWEN_UI_TRANSPORT` marker, backs up
-`chat.js` to `chat.js.uibak`, inserts the block after the `executeApiRequest` signature and refuses
-to touch the file if the anchor is missing or appears more than once. Every mutation is followed by
-`node --check`.
+`src/browser/browser.js` is now a thin adapter: `initBrowser()` checks that `minis-browser-use`
+answers, makes sure a chat page is open, and hands out a page object with
+`goto / evaluate / close`. Anything the upstream code used to do with a puppeteer page keeps
+working, but every call ends up as `execute_js` in the app.
 
-## Transport 1 — `ui` (DOM)
+## Step-per-call transport
 
-Used for plain chat and as the fallback for everything.
+The WKWebView keeps one JS context per tab, so state written by one `execute_js` call is there for
+the next. The transport is built on that:
 
-1. `textarea.value` is set through the native setter and an `input` event is dispatched, because
-   React-style bindings ignore a plain assignment.
-2. The real send button is clicked (`button[aria-label="Send"]`, fallback `.send-button`).
-3. The answer is scraped from the **leaf** node only. Real Qwen class tree:
+1. **install** (once per process) — hooks `XMLHttpRequest`/`fetch`, defines the answer-node
+   helpers, keeps the native capture buffer on `window.__FQ`.
+2. **submit** — records the leaf nodes that already exist, sets the textarea through the native
+   value setter, dispatches `input`, clicks `button[aria-label="Send"]`.
+3. **wait** — runs inside the page: polls the DOM, returns `{settled, text}` when the answer stops
+   changing, bounded to 38 s per call and resumed if the answer is still coming.
+4. **native read** — returns the SPA's own SSE (`raw`), its status, and `orig_keys`/`orig_len` of
+   the request the SPA sent before substitution.
 
-   ```
-   custom-qwen-markdown
-     └─ qwen-markdown qwen-markdown-loose
-          └─ qwen-markdown-paragraph
-               └─ qwen-markdown-text
-                    └─ qwen-markdown-text-node      ← leaf, only this one is read
-   ```
+Answer scraping reads only the leaf node; the real Qwen tree is
 
-   Matching `[class*="markdown"]` without a leaf filter collects the same text five times.
-4. Nodes that existed before the click are recorded as `known`. The driver adopts either a fresh
-   node, an in-place growth of the last known leaf, or a replacement of that leaf with different
-   text.
-5. Every snapshot is reconciled against what was already emitted (`realign`): prefix growth is the
-   fast path, and a snapshot that shares neither prefix nor suffix with what was sent is treated as a
-   full replacement.
+```
+custom-qwen-markdown
+  └─ qwen-markdown qwen-markdown-loose
+       └─ qwen-markdown-paragraph
+            └─ qwen-markdown-text
+                 └─ qwen-markdown-text-node      ← leaf, the only node read
+```
 
-## Transport 2 — `native`
+Matching `[class*="markdown"]` without a leaf filter collects the same text five times.
 
-Used when the request carries `tools` or the adapter `system_message`, and with `QWEN_NATIVE_ALL=1`.
-
-Before the click, `XMLHttpRequest.prototype.open/send` and `window.fetch` are hooked. The hook
-matches URLs containing `/chat/completions`, records the SPA's **own** body (`orig`, `orig_keys`) for
-diagnostics, then calls the original transport with only `body` replaced. Headers, cookies and every
-signature the SPA computes stay untouched, and the response is read from the SPA's own SSE.
-
-Status: interception is proven (the server receives our body), but Qwen answers
-`{"success":false,…"code":"Bad_Request","details":"Invalid input…"}` (252 bytes), i.e. the payload
-still lacks fields the SPA sends. `nativeChat` therefore returns a failure and `uiChatComplete`
-falls back to the DOM transport. The `orig_keys` / `orig_head` telemetry captured on each attempt is
-what the payload shape will be reconstructed from.
+Nodes that existed before the click are kept as `base`: if the SPA appends into the last known leaf,
+the answer is `text.slice(base.length)` instead of the whole node.
 
 ## Correctness contract
 
 `hasStreamedChunks` is not cosmetic: upstream appends the full answer when it is `false`, so a wrong
-`true` truncates the reply and a wrong `false` duplicates it. `uiChatComplete` therefore sets it only
-when the forwarded deltas reconstruct the final text byte for byte (`buf === text`), and never for a
-tool answer.
+`true` truncates the reply and a wrong `false` duplicates it. It is set only when the forwarded
+deltas reconstruct the final text byte for byte, and never for a tool answer.
 
-Consequence: DOM streaming is off by default. Qwen's SPA sometimes replaces the answer node and
-rewrites the wording (`Риск-контроль (risk control)…` → `Risk control (контроль рисков)…`). Bytes of
-the discarded node are already on the wire and cannot be retracted, which produced `168 + 217 = 385`
-characters for a 217-character answer. See `docs/troubleshooting.md`, `tests/test_rewrite.mjs`.
-`QWEN_LIVE=1` restores incremental deltas for callers that accept that risk.
+Because the default path waits for the answer to settle and returns it once, a page that rewrites
+its own answer cannot corrupt the result — the client receives the final text only. With
+`QWEN_LIVE=1` deltas are forwarded as they appear, and a mid-answer rewrite can leave stale bytes on
+the wire; that trade is opt-in and covered by `tests/test_minis_transport.mjs` (`rewrite` mode).
+
+## Why slices, not one long call
+
+`execute_js` is bounded at 45 s by the app (`callAsyncJavaScriptBounded`), and a script that pins the
+page is cancelled and the tab reclaimed. All waiting therefore happens in slices of at most 38 s;
+the state needed to resume lives on `window.__FQ`, so a continuation costs one more call instead of
+losing the answer.

@@ -1,249 +1,69 @@
-async function uiChatDriver(data) {
-  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-  const hasPush = typeof __push === 'function';
-  const push = (t) => { if (hasPush) { __push(t); } };
+// Page transport over OpenMinis (`minis-browser-use execute_js`).
+// No puppeteer, no CDP: every step is one execute_js call, page state lives on
+// window.__FQ so it survives between calls (same WKWebView JS context).
+const NL = String.fromCharCode(10);
 
-  const pickLeaf = () => {
-    const all = document.querySelectorAll('[class*="markdown"]');
-    let leaf = null;
-    for (let i = 0; i < all.length; i++) {
-      const el = all[i];
-      if (el.querySelector('[class*="markdown"]')) continue;
-      leaf = el;
-    }
-    return { leaf: leaf, total: all.length };
-  };
+// ── page scripts ─────────────────────────────────────────────────────────────
 
-  const area = document.querySelector('textarea');
-  if (!area) return { err: 'NO_TEXTAREA' };
+import { createPage } from './minis.mjs';
 
-  const setValue = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
-  area.focus();
-  setValue.call(area, data.prompt);
-  area.dispatchEvent(new Event('input', { bubbles: true }));
-
-  let btn = null;
-  for (let k = 0; k < data.sendTries && !btn; k++) {
-    btn = document.querySelector('button[aria-label="Send"]');
-    if (!btn) {
-      const alt = document.querySelectorAll('.send-button');
-      if (alt.length) btn = alt[0];
-    }
-    if (!btn) await wait(400);
-  }
-  if (!btn) return { err: 'NO_SEND_BUTTON' };
-
-  const before = document.querySelectorAll('[class*="markdown"]');
-  const known = [];
-  for (let i = 0; i < before.length; i++) known.push(before[i]);
-  const isKnown = (el) => {
-    for (let i = 0; i < known.length; i++) { if (known[i] === el) return true; }
-    return false;
-  };
-  let lastLeafBefore = null;
-  for (let i = 0; i < known.length; i++) {
-    if (!known[i].querySelector('[class*="markdown"]')) lastLeafBefore = known[i];
-  }
-  const base = lastLeafBefore ? String(lastLeafBefore.textContent || '') : '';
-
-  const t0 = Date.now();
-  btn.click();
-
-  let answerNode = null;
-  let sent = '';
-  let lastSnap = '';
-  let first = 0;
-  let same = 0;
-  let emitted = 0;
-  let rerender = 0;
-  let nodes = before.length;
-
-  const quietEnough = () => emitted > 0 && same >= data.quiet && (Date.now() - t0) > data.minRun;
-
-  const realign = (next) => {
-    if (next.startsWith(sent)) {
-      const d1 = next.slice(sent.length);
-      sent = next;
-      return d1;
-    }
-    const head = sent.slice(0, 32);
-    const off = head ? next.indexOf(head) : -1;
-    if (off >= 0) {
-      const keep = next.slice(0, off + sent.length);
-      if (keep.length > sent.length) sent = keep;
-      return next.slice(sent.length);
-    }
-    const tail = sent.slice(-32);
-    const at = tail ? next.indexOf(tail) : -1;
-    if (at >= 0) {
-      const keep = next.slice(0, at + tail.length);
-      if (keep.length > sent.length) sent = keep;
-      return next.slice(sent.length);
-    }
-    const norm = next.replace(/^[^\p{L}\p{N}]+/u, '');
-    const probe = norm.slice(0, 32);
-    if (probe && sent.includes(probe)) return '';
-    sent = '';
-    return next;
-  };
-
-  while (Date.now() < t0 + data.maxMs) {
-    await wait(data.pollMs);
-    const now = pickLeaf();
-    nodes = now.total;
-    const leaf = now.leaf;
-    const snap = leaf ? String(leaf.textContent || '') : '';
-
-    if (answerNode === null) {
-      const fresh = !!leaf && !isKnown(leaf);
-      const inplace = !!leaf && leaf === lastLeafBefore && snap.startsWith(base) && snap.length > base.length;
-      const replaced = !!leaf && leaf === lastLeafBefore && snap !== base && !snap.startsWith(base) && snap.length > 0;
-      if (!fresh && !inplace && !replaced) { same += 1; continue; }
-      answerNode = leaf;
-      sent = inplace ? base : '';
-      lastSnap = snap;
-      first = Date.now();
-      if (snap.length > sent.length) {
-        const d = snap.slice(sent.length);
-        sent += d;
-        emitted += d.length;
-        push(d);
-      }
-      same = 0;
-      continue;
-    }
-
-    if (leaf !== answerNode) {
-      if (!leaf || isKnown(leaf)) { same += 1; if (quietEnough()) break; continue; }
-      rerender += 1;
-      answerNode = leaf;
-      lastSnap = snap;
-      const d2 = realign(snap);
-      if (d2) { emitted += d2.length; push(d2); }
-      same = 0;
-      continue;
-    }
-
-    if (snap === lastSnap) { same += 1; if (quietEnough()) break; continue; }
-    const delta = realign(snap);
-    if (delta) {
-      emitted += delta.length;
-      push(delta);
-      same = 0;
-    } else {
-      same += 1;
-      if (quietEnough()) break;
-    }
-    lastSnap = snap;
-  }
-
-  let bestFinal = sent;
-  let lastFresh = null;
-  const leaves = document.querySelectorAll('[class*="markdown"]');
-  for (let i = 0; i < leaves.length; i++) {
-    const el = leaves[i];
-    if (el.querySelector('[class*="markdown"]')) continue;
-    if (isKnown(el)) continue;
-    lastFresh = el;
-  }
-  if (lastFresh) {
-    const t = String(lastFresh.textContent || '');
-    if (t && t.length >= bestFinal.length) bestFinal = t;
-  }
-
-  const dump = [];
-  const all = document.querySelectorAll('[class*="markdown"]');
-  for (let i = (all.length > 6 ? all.length - 6 : 0); i < all.length; i++) {
-    const el = all[i];
-    const txt = String(el.textContent || '');
-    dump.push({
-      cls: String(el.className).slice(0, 60),
-      leaf: !el.querySelector('[class*="markdown"]'),
-      known: isKnown(el),
-      len: txt.length,
-      head: txt.slice(0, 40)
-    });
-  }
-
-  return {
-    chars: emitted,
-    ms_first: (first || Date.now()) - t0,
-    ms_total: Date.now() - t0,
-    nodes: nodes,
-    streamed: hasPush,
-    known: known.length,
-    base: base.length,
-    final: bestFinal,
-    snap: lastSnap,
-    rerender: rerender,
-    dump: dump
-  };
+// chat.js may hand us its pooled page object; with OpenMinis there is exactly
+// one real page (the app WebView), so anything that cannot evaluate is replaced
+// by the shared minis page adapter.
+let sharedPage = null;
+function bindPage(page) {
+  if (page && typeof page.evalJson === 'function') return page;
+  if (!sharedPage) sharedPage = createPage({});
+  return sharedPage;
 }
 
-async function nativeDriver(cfg) {
-  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-  const hasPush = typeof __push === 'function';
-
-  const state = {
-    armed: true, replaceBody: cfg.replaceBody, hits: 0, transport: null,
-    url: null, status: 0, raw: '', done: false, err: null
-  };
-  window.__nc = state;
-
-  if (!window.__ncPatched) {
+const SCRIPT_INSTALL = `
+if (!window.__FQ) {
+  const S = { armed: false, hits: 0, raw: '', done: false, status: 0, err: '', transport: '', url: '', origKeys: '', origLen: 0, replace: null, baseText: '', t0: 0, submitted: false };
+  window.__FQ = S;
+  if (!window.__FQHooked) {
+    window.__FQHooked = 1;
     const XO = XMLHttpRequest.prototype.open;
     const XS = XMLHttpRequest.prototype.send;
-    XMLHttpRequest.prototype.open = function () {
-      try { this.__ncUrl = String(arguments[1]); } catch (e) { void e; }
-      return XO.apply(this, arguments);
-    };
+    XMLHttpRequest.prototype.open = function () { try { this.__fqu = String(arguments[1]); } catch (e) {} return XO.apply(this, arguments); };
     XMLHttpRequest.prototype.send = function (b) {
-      const s = this;
-      const st = window.__nc;
-      if (st && st.armed && s.__ncUrl && s.__ncUrl.indexOf('/chat/completions') >= 0) {
-        st.armed = false;
-        st.hits += 1;
-        st.url = s.__ncUrl;
-        st.transport = 'xhr';
-        st.orig = '';
-        st.origKeys = '';
+      const st = window.__FQ;
+      if (st && st.armed && this.__fqu && this.__fqu.indexOf('/chat/completions') >= 0) {
+        st.armed = false; st.hits += 1; st.url = this.__fqu; st.transport = 'xhr';
         try {
           const ob = (typeof b === 'string') ? b : '';
-          st.orig = ob.slice(0, 700);
-          if (ob) { const pb = JSON.parse(ob); st.origKeys = Object.keys(pb).join(','); }
+          st.origLen = ob.length;
+          if (ob) st.origKeys = Object.keys(JSON.parse(ob)).join(',');
         } catch (e) { st.origKeys = 'unparsed'; }
-        s.addEventListener('readystatechange', function () {
+        const self = this;
+        this.addEventListener('readystatechange', function () {
           try {
-            if (s.readyState === 3 || s.readyState === 4) {
-              const t = (s.responseType === '' || s.responseType === 'text') ? String(s.responseText || '') : '';
-              if (t.length > st.raw.length) { st.raw = t; }
+            if (self.readyState === 3 || self.readyState === 4) {
+              const t = String(self.responseText || '');
+              if (t.length > st.raw.length) st.raw = t;
             }
-            if (s.readyState === 4) { st.status = s.status; st.done = true; }
+            if (self.readyState === 4) { st.status = self.status; st.done = true; }
           } catch (e) { st.err = String((e && e.message) || e); }
         });
-        return XS.call(s, st.replaceBody);
+        if (st.replace) return XS.call(this, st.replace);
+        return XS.apply(this, arguments);
       }
-      return XS.apply(s, arguments);
+      return XS.apply(this, arguments);
     };
     const OF = window.fetch;
     if (typeof OF === 'function') {
       window.fetch = function (u, init) {
         const url = (typeof u === 'string') ? u : ((u && u.url) || '');
-        const st = window.__nc;
+        const st = window.__FQ;
         if (st && st.armed && url.indexOf('/chat/completions') >= 0) {
-          st.armed = false;
-          st.hits += 1;
-          st.url = url;
-          st.transport = 'fetch';
-          st.orig = '';
-          st.origKeys = '';
+          st.armed = false; st.hits += 1; st.url = url; st.transport = 'fetch';
           try {
             const ob = (init && typeof init.body === 'string') ? init.body : '';
-            st.orig = ob.slice(0, 700);
-            if (ob) { const pb = JSON.parse(ob); st.origKeys = Object.keys(pb).join(','); }
+            st.origLen = ob.length;
+            if (ob) st.origKeys = Object.keys(JSON.parse(ob)).join(',');
           } catch (e) { st.origKeys = 'unparsed'; }
           const ni = Object.assign ? Object.assign({}, init || {}) : {};
-          ni.body = st.replaceBody;
+          if (st.replace) ni.body = st.replace;
           return OF.call(this, u, ni).then(function (r) {
             st.status = r.status;
             try {
@@ -266,209 +86,107 @@ async function nativeDriver(cfg) {
         return OF.apply(this, arguments);
       };
     }
-    window.__ncPatched = 1;
   }
-  const area = document.querySelector('textarea');
-  if (!area) return { err: 'NO_TEXTAREA' };
-  const setValue = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
-  area.focus();
-  setValue.call(area, cfg.typed);
-  area.dispatchEvent(new Event('input', { bubbles: true }));
-
-  let btn = null;
-  for (let k = 0; k < cfg.sendTries && !btn; k++) {
-    btn = document.querySelector('button[aria-label="Send"]');
-    if (!btn) {
-      const alt = document.querySelectorAll('.send-button');
-      if (alt.length) btn = alt[0];
+  S.leaves = function () {
+    const all = document.querySelectorAll('[class*="markdown"]');
+    const out = [];
+    for (let i = 0; i < all.length; i++) {
+      if (!all[i].querySelector('[class*="markdown"]')) out.push(all[i]);
     }
-    if (!btn) await wait(400);
-  }
-  if (!btn) return { err: 'NO_SEND_BUTTON' };
-
-  const t0 = Date.now();
-  btn.click();
-
-  let lastLen = 0;
-  let content = '';
-  let pushed = 0;
-  let usage = null;
-  let responseId = null;
-  let suppress = false;
-  const calls = [];
-  const finishReasons = [];
-  const deltaKeys = [];
-
-  const consume = () => {
-    const raw = state.raw;
-    if (raw.length <= lastLen) return;
-    const part = raw.slice(lastLen);
-    lastLen = raw.length;
-    const lines = part.split(String.fromCharCode(10));
-    for (const line of lines) {
-      const t = line.trim();
-      if (t.indexOf('data:') !== 0) continue;
-      const json = t.slice(5).trim();
-      if (!json || json === '[DONE]') continue;
-      let o = null;
-      try { o = JSON.parse(json); } catch (e) { continue; }
-      if (!o) continue;
-      if (o['response.created']) responseId = o['response.created'].response_id || responseId;
-      if (o.usage) usage = o.usage;
-      const ch = o.choices && o.choices[0];
-      if (!ch) continue;
-      if (ch.finish_reason) finishReasons.push(String(ch.finish_reason));
-      const d = ch.delta || ch.message || null;
-      if (!d) continue;
-      for (const key in d) { if (deltaKeys.indexOf(key) < 0) deltaKeys.push(key); }
-      if (typeof d.content === 'string' && d.content) {
-        content += d.content;
-        if (!suppress && hasPush) { __push(d.content); pushed += d.content.length; }
-      }
-      const tc = d.tool_calls || d.function_call || null;
-      if (tc) {
-        suppress = true;
-        const list = Array.isArray(tc) ? tc : [tc];
-        for (const item of list) {
-          const i = (typeof item.index === 'number') ? item.index : 0;
-          if (!calls[i]) calls[i] = { id: '', type: 'function', function: { name: '', arguments: '' } };
-          if (item.id) calls[i].id = item.id;
-          if (item.type) calls[i].type = item.type;
-          const f = item.function || item;
-          if (f && typeof f.name === 'string') calls[i].function.name += f.name;
-          if (f && typeof f.arguments === 'string') calls[i].function.arguments += f.arguments;
-        }
-      }
-    }
+    return out;
   };
-
-  while (Date.now() < t0 + cfg.maxMs) {
-    await wait(cfg.pollMs);
-    consume();
-    if (state.done) { consume(); if (lastLen >= state.raw.length) break; }
-    if (!state.hits && (Date.now() - t0) > cfg.armWait) {
-      return { err: 'NO_REQUEST_IN_WINDOW', hits: 0, armed: true, ms: Date.now() - t0 };
-    }
-  }
-  consume();
-
-  const raw = state.raw;
-  const punish = raw.indexOf('FAIL_SYS_USER_VALIDATE') >= 0 || raw.indexOf('RGV587') >= 0 || raw.indexOf('_____tmd_____') >= 0;
-
-  return {
-    hits: state.hits,
-    transport: state.transport,
-    status: state.status,
-    err: state.err,
-    ms: Date.now() - t0,
-    punish: punish,
-    content: content,
-    pushed: pushed,
-    tool_calls: calls.filter(Boolean),
-    usage: usage,
-    response_id: responseId,
-    finish_reasons: finishReasons,
-    delta_keys: deltaKeys,
-    orig: String(state.orig || ''),
-    orig_keys: String(state.origKeys || ''),
-    raw_len: raw.length,
-    raw_head: raw.slice(0, 300),
-    raw_tail: raw.slice(-300)
+  S.text = function () {
+    const l = S.leaves();
+    return l.length ? String(l[l.length - 1].textContent || '') : '';
+  };
+  S.mark = function () {
+    const l = S.leaves();
+    S.baseText = l.length ? String(l[l.length - 1].textContent || '') : '';
+  };
+  S.answer = function () {
+    const t = S.text();
+    if (S.baseText && t.length > S.baseText.length && t.indexOf(S.baseText) === 0) return t.slice(S.baseText.length);
+    return t;
   };
 }
+return JSON.stringify({ok: true, hooked: true, url: location.href});
+`;
 
-function nativeNote(txt) {
-  if (typeof process === 'undefined' || !process.env || process.env.QWEN_UI_TRANSPORT !== '1') return;
-  try { process.stdout.write('NATIVE ' + txt + String.fromCharCode(10)); } catch (e) { String(e); }
+const SCRIPT_SUBMIT = `
+const S = window.__FQ;
+S.mark();
+S.armed = true; S.hits = 0; S.raw = ''; S.done = false; S.status = 0;
+S.origKeys = ''; S.origLen = 0; S.err = ''; S.replace = __a.replace || null;
+S.submitted = false;
+const area = document.querySelector('textarea');
+if (!area) return JSON.stringify({ err: 'NO_TEXTAREA' });
+const setV = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+area.focus();
+setV.call(area, __a.prompt);
+area.dispatchEvent(new Event('input', { bubbles: true }));
+let btn = null;
+for (let k = 0; k < __a.sendTries && !btn; k++) {
+  btn = document.querySelector('button[aria-label="Send"]');
+  if (!btn) btn = document.querySelector('.send-button');
 }
+if (!btn) return JSON.stringify({ err: 'NO_SEND_BUTTON' });
+btn.click();
+S.submitted = true;
+S.t0 = Date.now();
+return JSON.stringify({ ok: true, base: S.baseText.length, replace: !!S.replace });
+`;
 
-export async function nativeChat(page, body, onChunk, opts) {
-  const o = opts || {};
-  const cfg = {
-    typed: String(o.typed || 'ok'),
-    replaceBody: JSON.stringify(body),
-    pollMs: Number(o.pollMs) || 500,
-    maxMs: Number(o.maxMs) || 45000,
-    armWait: Number(o.armWait) || 8000,
-    sendTries: Number(o.sendTries) || 8
-  };
-  let res = null;
-  if (typeof page.evaluateStream === 'function') {
-    res = await page.evaluateStream(nativeDriver, cfg, (t) => {
-      if (typeof onChunk === 'function') { try { onChunk(String(t)); } catch (e) { String(e); } }
-    });
-  } else {
-    res = await page.evaluate(nativeDriver, cfg);
+const SCRIPT_WAIT = `
+const S = window.__FQ;
+const started = Date.now();
+const deadline = started + __a.maxMs;
+let last = S.answer();
+let lastChange = Date.now();
+const hold = __a.native ? 0 : __a.minRun;
+while (Date.now() < deadline) {
+  await new Promise(function (r) { setTimeout(r, __a.pollMs); });
+  if (__a.native) {
+    if (S.hits && S.done) return JSON.stringify({ native: true, done: true, text: S.answer(), ms: Date.now() - started });
+    if (!S.hits && Date.now() - S.t0 > __a.armWait) return JSON.stringify({ native: true, no_request: true, ms: Date.now() - started });
+    if (S.hits && !S.done && Date.now() - started > __a.maxMs - 1000) return JSON.stringify({ native: true, stalled: true, text: S.answer(), ms: Date.now() - started });
+    continue;
   }
-  if (!res) { nativeNote('fail no_result'); return { ok: false, error: 'NATIVE_NO_RESULT' }; }
-  if (res.err) { nativeNote('fail ' + res.err); return { ok: false, error: res.err }; }
-  if (!res.hits) { nativeNote('fail no_intercepted_request'); return { ok: false, error: 'NO_INTERCEPTED_REQUEST', meta: res }; }
-  if (res.punish) { nativeNote('fail waf_punish status=' + res.status); return { ok: false, error: 'WAF_PUNISH', status: res.status, head: res.raw_head }; }
-  if (res.orig_keys) { nativeNote('orig_keys=' + res.orig_keys + ' orig_len=' + String(res.orig || '').length + ' orig_head=' + String(res.orig || '').slice(0, 220)); }
-  if (res.status && res.status !== 200) { nativeNote('fail http_' + res.status); return { ok: false, error: 'HTTP_' + res.status, status: res.status, head: res.raw_head, orig_head: res.orig, orig_keys: res.orig_keys }; }
-  const calls = res.tool_calls || [];
-  if (!res.content && !calls.length) { nativeNote('fail empty_answer len=' + res.raw_len + ' head=' + String(res.raw_head).slice(0, 120)); return { ok: false, error: 'EMPTY_NATIVE_ANSWER', head: res.raw_head, orig_head: res.orig, orig_keys: res.orig_keys }; }
-  const hasCalls = calls.length > 0;
-  const msg = hasCalls
-    ? {
-      role: 'assistant',
-      content: JSON.stringify({ tool_calls: calls.map((c) => ({ name: c.function.name, arguments: c.function.arguments })) }),
-      tool_calls: calls
-    }
-    : { role: 'assistant', content: res.content };
-  nativeNote('ok transport=' + res.transport + ' status=' + res.status + ' ms=' + res.ms + ' calls=' + calls.length + ' keys=' + (res.delta_keys || []).join(','));
-  return {
-    ok: true,
-    result: {
-      success: true,
-      isTask: false,
-      hasStreamedChunks: !hasCalls && res.pushed > 0,
-      viaNative: true,
-      nativeMeta: {
-        transport: res.transport,
-        hits: res.hits,
-        status: res.status,
-        ms: res.ms,
-        delta_keys: res.delta_keys,
-        finish_reasons: res.finish_reasons,
-        raw_len: res.raw_len
-      },
-      data: {
-        id: res.response_id || ('chatcmpl-' + Date.now()),
-        object: 'chat.completion',
-        created: Math.floor(Date.now() / 1000),
-        model: body.model || 'qwen-native',
-        choices: [{ index: 0, message: msg, finish_reason: hasCalls ? 'tool_calls' : 'stop' }],
-        usage: res.usage || { prompt_tokens: 0, completion_tokens: 0, total_tokens: String(res.content || '').length }
-      }
-    }
-  };
-}
-
-export async function uiChat(page, prompt, onChunk, opts) {
-  const o = opts || {};
-  const cfg = {
-    prompt: String(prompt || ''),
-    pollMs: Number(o.pollMs) || 600,
-    maxMs: Number(o.maxMs) || 120000,
-    quiet: Number(o.quiet) || 6,
-    sendTries: Number(o.sendTries) || 8,
-    minRun: Number(o.minRun) || 8000
-  };
-  if (typeof page.evaluateStream === 'function') {
-    return await page.evaluateStream(uiChatDriver, cfg, (t) => {
-      if (typeof onChunk === 'function') { try { onChunk(String(t)); } catch (e) { String(e); } }
-    });
+  const t = S.answer();
+  if (t !== last) { last = t; lastChange = Date.now(); }
+  if (last && Date.now() - lastChange >= __a.quietMs && Date.now() - started >= hold) {
+    return JSON.stringify({ settled: true, text: last, ms: Date.now() - started });
   }
-  return await page.evaluate(uiChatDriver, cfg);
 }
+return JSON.stringify({ settled: false, text: S.answer(), ms: Date.now() - started });
+`;
+
+const SCRIPT_SNAP = `
+const S = window.__FQ;
+return JSON.stringify({
+  text: S.answer(), base: S.baseText.length, hits: S.hits, done: S.done,
+  status: S.status, err: S.err, ms: Date.now() - S.t0
+});
+`;
+
+const SCRIPT_NATIVE_READ = `
+const S = window.__FQ;
+return JSON.stringify({
+  hits: S.hits, status: S.status, transport: S.transport, url: S.url,
+  origKeys: S.origKeys, origLen: S.origLen, err: S.err, done: S.done,
+  raw: String(S.raw || '').slice(0, __a.maxRaw)
+});
+`;
+
+const withArgs = (script, args) => 'const __a = ' + JSON.stringify(args || {}) + ';' + NL + script;
+
+// ── helpers ──────────────────────────────────────────────────────────────────
 
 function textOf(value) {
   if (typeof value === 'string') return value;
   if (Array.isArray(value)) {
     const parts = [];
     for (const q of value) { if (q && typeof q.text === 'string') parts.push(q.text); }
-    return parts.join(String.fromCharCode(10));
+    return parts.join(NL);
   }
   return '';
 }
@@ -481,7 +199,6 @@ function toolProtocol(tools) {
     list.push({ name: fn.name, description: fn.description || '', parameters: fn.parameters || {} });
   }
   if (!list.length) return '';
-  const nl = String.fromCharCode(10);
   return [
     'TOOLS AVAILABLE (call only if truly needed):',
     JSON.stringify(list),
@@ -490,11 +207,10 @@ function toolProtocol(tools) {
     '{"tool_calls":[{"name":"tool_name","arguments":{}}]}',
     'Multiple calls: {"tool_calls":[{"name":"a","arguments":{}},{"name":"b","arguments":{}}]}',
     'If no tool is needed, answer normally as plain text.'
-  ].join(nl);
+  ].join(NL);
 }
 
 export function composePrompt(body) {
-  const nl = String.fromCharCode(10) + String.fromCharCode(10);
   const parts = [];
   const sys = typeof body.system_message === 'string' ? body.system_message.trim() : '';
   if (sys) parts.push(sys);
@@ -505,12 +221,17 @@ export function composePrompt(body) {
     const t = textOf(m && m.content);
     if (t.trim()) parts.push(t);
   }
-  return parts.join(nl).trim();
+  return parts.join(NL + NL).trim();
 }
 
 function uiNote(obj) {
   if (typeof process === 'undefined' || !process.env || process.env.QWEN_UI_TRANSPORT !== '1') return;
-  try { process.stdout.write('UISTAT ' + JSON.stringify(obj) + String.fromCharCode(10)); } catch (e) { String(e); }
+  try { process.stdout.write('UISTAT ' + JSON.stringify(obj) + NL); } catch (e) { String(e); }
+}
+
+function nativeNote(txt) {
+  if (typeof process === 'undefined' || !process.env || process.env.QWEN_UI_TRANSPORT !== '1') return;
+  try { process.stdout.write('NATIVE ' + txt + NL); } catch (e) { String(e); }
 }
 
 function looksLikeToolJson(text) {
@@ -520,63 +241,248 @@ function looksLikeToolJson(text) {
   if (fence) t = fence[1].trim();
   const a = t.indexOf('{');
   const b = t.lastIndexOf('}');
-  if (a > 0 || (a >= 0 && b > a)) t = t.slice(a, b + 1);
+  if (a >= 0 && b > a) t = t.slice(a, b + 1);
   try {
     const o = JSON.parse(t);
     if (!o) return false;
     return !!(o.tool_calls || o.function_call || o.tool_call || o.name || o.tool);
-  } catch (e) { return false; }
+  } catch { return false; }
 }
 
-export async function uiChatComplete(page, body, onChunk, opts) {
+const installed = new WeakSet();
+
+async function ensureInstalled(page) {
+  if (installed.has(page)) return true;
+  const r = page.evalJson(SCRIPT_INSTALL, { timeoutMs: 20000 });
+  if (!r || !r.ok) return false;
+  installed.add(page);
+  return true;
+}
+
+function parseSse(raw) {
+  const out = { content: '', calls: [], finish: [], usage: null, responseId: '', deltaKeys: [] };
+  const lines = String(raw || '').split(NL);
+  for (const line of lines) {
+    const t = line.trim();
+    if (t.indexOf('data:') !== 0) continue;
+    const json = t.slice(5).trim();
+    if (!json || json === '[DONE]') continue;
+    let o = null;
+    try { o = JSON.parse(json); } catch { continue; }
+    if (!o) continue;
+    if (o['response.created']) out.responseId = o['response.created'].response_id || out.responseId;
+    if (o.usage) out.usage = o.usage;
+    const ch = o.choices && o.choices[0];
+    if (!ch) continue;
+    if (ch.finish_reason) out.finish.push(String(ch.finish_reason));
+    const d = ch.delta || ch.message || null;
+    if (!d) continue;
+    for (const k in d) { if (out.deltaKeys.indexOf(k) < 0) out.deltaKeys.push(k); }
+    if (typeof d.content === 'string' && d.content) out.content += d.content;
+    const tc = d.tool_calls || d.function_call || null;
+    if (tc) {
+      const list = Array.isArray(tc) ? tc : [tc];
+      for (const item of list) {
+        const i = (typeof item.index === 'number') ? item.index : 0;
+        if (!out.calls[i]) out.calls[i] = { id: '', type: 'function', function: { name: '', arguments: '' } };
+        if (item.id) out.calls[i].id = item.id;
+        if (item.type) out.calls[i].type = item.type;
+        const f = item.function || item;
+        if (f && typeof f.name === 'string') out.calls[i].function.name += f.name;
+        if (f && typeof f.arguments === 'string') out.calls[i].function.arguments += f.arguments;
+      }
+    }
+  }
+  out.calls = out.calls.filter(Boolean);
+  return out;
+}
+
+// ── transport ────────────────────────────────────────────────────────────────
+
+async function runRequest(rawPage, prompt, cfg) {
+  const page = bindPage(rawPage);
+  const t0 = Date.now();
+  const submitted = page.evalJson(withArgs(SCRIPT_SUBMIT, {
+    prompt, replace: cfg.replace, sendTries: cfg.sendTries
+  }), { timeoutMs: 25000 });
+  if (!submitted || submitted.err) return { err: (submitted && submitted.err) || 'SUBMIT_FAILED', ms: Date.now() - t0 };
+
+  const waitArgs = {
+    pollMs: cfg.pollMs, quietMs: cfg.quietMs || (cfg.quiet * cfg.pollMs), minRun: cfg.minRun,
+    native: !!cfg.native, armWait: cfg.armWait, maxMs: 0
+  };
+
+  let text = '';
+  let settled = false;
+  let nativeState = null;
+  const deltas = [];
+  let sent = '';
+  let lastChange = Date.now();
+
+  if (cfg.live && !cfg.native) {
+    while (Date.now() - t0 < cfg.maxMs) {
+      const snap = page.evalJson(SCRIPT_SNAP, { timeoutMs: 20000 });
+      const now = Date.now();
+      if (snap && typeof snap.text === 'string') {
+        const next = snap.text;
+        if (next !== text) {
+          if (next.length > text.length && next.indexOf(text) === 0) {
+            const d = next.slice(text.length);
+            if (d) { deltas.push(d); if (typeof cfg.onChunk === 'function') cfg.onChunk(d); }
+          }
+          text = next;
+          lastChange = now;
+        }
+        const quietFor = now - lastChange;
+        if (text && quietFor >= cfg.quietMs && now - t0 >= cfg.minRun) { settled = true; break; }
+      }
+      await new Promise((r) => setTimeout(r, cfg.pollGapMs));
+    }
+    sent = deltas.join('');
+    return { text, settled, deltas, streamed: cfg.onChunk ? sent : '', ms: Date.now() - t0 };
+  }
+
+  let remaining = cfg.maxMs;
+  let last = null;
+  while (remaining > 1500) {
+    const slice = Math.min(remaining, 38000);
+    waitArgs.maxMs = slice;
+    const res = page.evalJson(withArgs(SCRIPT_WAIT, waitArgs), { timeoutMs: slice + 6000 });
+    last = res || {};
+    if (last && typeof last.text === 'string') text = last.text;
+    if (last && (last.settled || last.done || last.no_request || last.stalled)) break;
+    remaining = cfg.maxMs - (Date.now() - t0);
+    if (!text) { settled = false; break; }
+  }
+  settled = !!(last && last.settled);
+  if (cfg.native) nativeState = last;
+  return { text, settled, native: nativeState, err: last && last.no_request ? 'NO_REQUEST_IN_WINDOW' : '', ms: Date.now() - t0 };
+}
+
+export async function nativeChat(rawPage, body, onChunk, opts) {
+  const o = opts || {};
+  const page = bindPage(rawPage);
+  if (!(await ensureInstalled(page))) return { ok: false, error: 'MINIS_PAGE_UNAVAILABLE' };
+  const cfg = {
+    prompt: String(o.typed || 'ok'),
+    replace: JSON.stringify(body),
+    native: true,
+    pollMs: Number(o.pollMs) || 400,
+    quiet: Number(o.quiet) || 6,
+    minRun: Number(o.minRun) || 0,
+    armWait: Number(o.armWait) || 8000,
+    maxMs: Number(o.maxMs) || 45000,
+    sendTries: Number(o.sendTries) || 8
+  };
+  const run = await runRequest(page, cfg.prompt, cfg);
+  if (run.err) { nativeNote('fail ' + run.err); return { ok: false, error: run.err }; }
+  const read = page.evalJson(withArgs(SCRIPT_NATIVE_READ, { maxRaw: 2000000 }), { timeoutMs: 25000 }) || {};
+  if (read.origKeys) nativeNote('orig_keys=' + read.origKeys + ' orig_len=' + read.origLen);
+  if (!read.hits) { nativeNote('fail no_intercepted_request'); return { ok: false, error: 'NO_INTERCEPTED_REQUEST', meta: read }; }
+  const punish = String(read.raw || '').indexOf('FAIL_SYS_USER_VALIDATE') >= 0
+    || String(read.raw || '').indexOf('RGV587') >= 0
+    || String(read.raw || '').indexOf('_____tmd_____') >= 0;
+  if (punish) { nativeNote('fail waf_punish status=' + read.status); return { ok: false, error: 'WAF_PUNISH', status: read.status }; }
+  if (read.status && read.status !== 200) { nativeNote('fail http_' + read.status); return { ok: false, error: 'HTTP_' + read.status, status: read.status, head: String(read.raw || '').slice(0, 300) }; }
+  const parsed = parseSse(read.raw);
+  if (!parsed.content && !parsed.calls.length) {
+    nativeNote('fail empty_answer len=' + String(read.raw || '').length + ' head=' + String(read.raw || '').slice(0, 120));
+    return { ok: false, error: 'EMPTY_NATIVE_ANSWER', head: String(read.raw || '').slice(0, 300) };
+  }
+  const hasCalls = parsed.calls.length > 0;
+  const msg = hasCalls
+    ? { role: 'assistant', content: JSON.stringify({ tool_calls: parsed.calls.map((c) => ({ name: c.function.name, arguments: c.function.arguments })) }), tool_calls: parsed.calls }
+    : { role: 'assistant', content: parsed.content };
+  nativeNote('ok transport=' + read.transport + ' status=' + read.status + ' calls=' + parsed.calls.length + ' keys=' + parsed.deltaKeys.join(','));
+  return {
+    ok: true,
+    result: {
+      success: true,
+      isTask: false,
+      hasStreamedChunks: false,
+      viaNative: true,
+      nativeMeta: { transport: read.transport, hits: read.hits, status: read.status, ms: run.ms, delta_keys: parsed.deltaKeys, finish_reasons: parsed.finish, raw_len: String(read.raw || '').length },
+      data: {
+        id: parsed.responseId || ('chatcmpl-' + Date.now()),
+        object: 'chat.completion',
+        created: Math.floor(Date.now() / 1000),
+        model: (body && body.model) || 'qwen',
+        choices: [{ index: 0, message: msg, finish_reason: hasCalls ? 'tool_calls' : 'stop' }],
+        usage: parsed.usage || { prompt_tokens: 0, completion_tokens: 0, total_tokens: String(parsed.content || '').length }
+      }
+    }
+  };
+}
+
+export async function uiChat(page, prompt, onChunk, opts) {
+  const o = opts || {};
+  const cfg = {
+    prompt: String(prompt || ''),
+    native: false,
+    pollMs: Number(o.pollMs) || 400,
+    quiet: Number(o.quiet) || 6,
+    minRun: Number(o.minRun) || 8000,
+    maxMs: Number(o.maxMs) || 120000,
+    sendTries: Number(o.sendTries) || 8,
+    live: o.live === true,
+    quietMs: Number(o.quietMs) || 1200,
+    pollGapMs: Number(o.pollGapMs) || 250,
+    onChunk
+  };
+  return runRequest(page, cfg.prompt, cfg);
+}
+
+export async function uiChatComplete(rawPage, body, onChunk, opts) {
   const prompt = composePrompt(body);
   if (!prompt) return { success: false, error: 'NO_PROMPT_IN_PAYLOAD' };
+  const page = bindPage(rawPage);
+  if (!(await ensureInstalled(page))) return { success: false, error: 'MINIS_PAGE_UNAVAILABLE' };
+
   const adapterPrompt = typeof body.system_message === 'string' && body.system_message.indexOf('tool_calls') >= 0;
   const wantsTools = (Array.isArray(body.tools) && body.tools.length > 0) || adapterPrompt;
-  const forceNative = (typeof process !== 'undefined') && !!process.env && process.env.QWEN_NATIVE_ALL === '1';
+  const forceNative = typeof process !== 'undefined' && !!process.env && process.env.QWEN_NATIVE_ALL === '1';
   let nativeError = '';
+
   if (wantsTools || forceNative) {
     const nat = await nativeChat(page, body, wantsTools ? null : onChunk, opts);
     if (nat && nat.ok) return nat.result;
     nativeError = (nat && nat.error) || 'NATIVE_FAIL';
   }
+
   const liveRequested = !!((opts && opts.live === true) || (typeof process !== 'undefined' && !!process.env && process.env.QWEN_LIVE === '1'));
   const sink = (wantsTools || !liveRequested) ? null : onChunk;
-  let buf = '';
-  const res = await uiChat(page, prompt, (t) => {
-    if (typeof sink !== 'function') return;
-    buf += String(t);
-    try { sink(String(t)); } catch (e) { String(e); }
-  }, opts);
-  if (!res || res.err) { const f = { success: false, error: (res && res.err) || 'UI_TRANSPORT_FAIL' }; if (nativeError) f.native_error = nativeError; return f; }
-  const merged = buf || String(res.final || '');
-  const snapText = String(res.snap || '');
-  const text = snapText.length > merged.length ? snapText : merged;
-  const streamedOk = buf.length > 0 && buf === text;
+  const res = await uiChat(page, prompt, sink, Object.assign({}, opts, { live: !!sink }));
+  if (!res || res.err) {
+    const f = { success: false, error: (res && res.err) || 'UI_TRANSPORT_FAIL' };
+    if (nativeError) f.native_error = nativeError;
+    return f;
+  }
+
+  const text = String(res.text || '');
+  const streamedOk = !!(res.deltas && res.deltas.length && res.deltas.join('') === text);
   const toolJson = wantsTools && looksLikeToolJson(text);
-  const streamFlag = toolJson ? true : streamedOk;
-  uiNote({ live: liveRequested, tool_json: toolJson, stream_ok: streamedOk, buf_len: buf.length, base: res.base, known: res.known, nodes: res.nodes, rerender: res.rerender, pushed: buf.length, final_len: String(res.final || '').length, snap_len: String(res.snap || '').length, text_len: text.length, ms_first: res.ms_first, ms_total: res.ms_total, dump: res.dump });
-  if (!text) { const f = { success: false, error: 'EMPTY_ANSWER' }; if (nativeError) f.native_error = nativeError; return f; }
+  uiNote({
+    live: liveRequested, tool_json: toolJson, stream_ok: streamedOk,
+    deltas: (res.deltas || []).length, delivered: streamedOk ? (res.deltas || []).join('').length : 0,
+    text_len: text.length, settled: res.settled, ms: res.ms, native_error: nativeError || undefined
+  });
+  if (!text) {
+    const f = { success: false, error: 'EMPTY_ANSWER' };
+    if (nativeError) f.native_error = nativeError;
+    return f;
+  }
   return {
     success: true,
     isTask: false,
-    hasStreamedChunks: streamFlag,
-    isStreamingResult: streamFlag,
+    hasStreamedChunks: toolJson ? true : streamedOk,
+    isStreamingResult: toolJson ? true : streamedOk,
     viaUi: true,
-    uiMeta: {
-      ms_first: res.ms_first,
-      ms_total: res.ms_total,
-      nodes: res.nodes,
-      rerender: res.rerender,
-      streamed: res.streamed,
-      native_error: nativeError || undefined,
-      dump: res.rerender > 0 ? res.dump : undefined
-    },
+    uiMeta: { ms: res.ms, settled: res.settled, deltas: (res.deltas || []).length, native_error: nativeError || undefined },
     data: {
       id: 'chatcmpl-' + Date.now(),
       object: 'chat.completion',
       created: Math.floor(Date.now() / 1000),
-      model: (body && body.model) || 'qwen-ui',
+      model: (body && body.model) || 'qwen',
       choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }],
       usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: text.length }
     }

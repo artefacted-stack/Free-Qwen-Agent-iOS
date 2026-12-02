@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Entry point: pretty preflight + panel, then hands over to the proxy.
+// Entry point: pretty preflight against OpenMinis, then hands over to the proxy.
 import net from 'node:net';
 import os from 'node:os';
 import fs from 'node:fs';
@@ -31,15 +31,19 @@ const c = {
 if (has('--help') || has('-h')) {
   process.stdout.write([
     c.bold(PKG.name) + ' ' + c.dim('v' + PKG.version) + NL,
+    c.dim('drives the OpenMinis WKWebView through minis-browser-use - no puppeteer, no Chromium') + NL,
     '',
-    '  npm start                 boots the proxy (login prompt on first run)',
-    '  npm start -- --login      force the Qwen login flow, then boot',
-    '  npm start -- --port 3264  listen port (default 3264)',
+    '  npm start                    boot the proxy (login prompt on first run)',
+    '  npm start -- --login         run the Qwen login flow, then boot',
+    '  npm start -- --port 3264     listen port (default 3264)',
     '  npm start -- --host 0.0.0.0',
-    '  npm start -- --cdp http://127.0.0.1:9222   attach to your logged-in Chrome',
-    '  npm start -- --visible     watch what the browser does',
-    '  npm start -- --native      use body substitution even without tools',
-    '  npm start -- --no-transport  talk to the HTTP API directly (no page context)',
+    '  npm start -- --native        body substitution for every request',
+    '  npm start -- --no-transport  pure HTTP API, no page context',
+    '  npm start -- --tab 0         pin a specific OpenMinis browser tab',
+    '  npm test                     whole suite against the mock WKWebView',
+    '  npm run mock                 start the mock daemon by hand',
+    '',
+    '  env: MINIS_BROWSER_CLI (default minis-browser-use), MINIS_CALL_TIMEOUT (ms)',
     ''
   ].join(NL));
   process.exit(0);
@@ -49,7 +53,7 @@ if (has('--version') || has('-v')) {
   process.exit(0);
 }
 
-const width = Math.min(76, Math.max(56, (process.stdout.columns || 80) - 2));
+const width = Math.min(78, Math.max(56, (process.stdout.columns || 82) - 2));
 const box = (lines, title) => {
   const inner = width - 4;
   const top = title
@@ -64,7 +68,7 @@ const box = (lines, title) => {
   out.push(c.cyan('└' + '─'.repeat(width - 2) + '┘'));
   return out.join(NL);
 };
-const kv = (k, v, tone) => c.gray(k.padEnd(14)) + (tone ? tone(v) : v);
+const kv = (k, v, tone) => c.gray(k.padEnd(13)) + (tone ? tone(v) : v);
 
 const nodeMajor = Number(process.versions.node.split('.')[0]);
 const port = Number(valueOf('--port', '-p') || process.env.PORT || 3264);
@@ -72,7 +76,7 @@ const host = valueOf('--host') || process.env.HOST || '0.0.0.0';
 const wantLogin = has('--login');
 const nativeAll = has('--native');
 const noTransport = has('--no-transport');
-const cdp = valueOf('--cdp') || process.env.QWEN_CDP_URL || '';
+const tab = valueOf('--tab') || process.env.MINIS_TAB_ID || '';
 
 process.env.PORT = String(port);
 process.env.HOST = host;
@@ -80,43 +84,29 @@ process.env.SKIP_ACCOUNT_MENU = '1';
 if (noTransport) delete process.env.QWEN_UI_TRANSPORT;
 else process.env.QWEN_UI_TRANSPORT = process.env.QWEN_UI_TRANSPORT || '1';
 if (nativeAll) process.env.QWEN_NATIVE_ALL = '1';
-if (cdp) process.env.QWEN_CDP_URL = cdp;
-if (has('--visible')) process.env.QWEN_VISIBLE = '1';
+if (tab) process.env.MINIS_TAB_ID = tab;
 if (!process.env.PAGE_POOL_SIZE) process.env.PAGE_POOL_SIZE = '1';
 if (!process.env.LOG_LEVEL) process.env.LOG_LEVEL = 'info';
 
-const TRANSPORT = noTransport ? 'direct HTTP API' : 'page context (ui, native fallback)';
-
-function findChrome() {
-  const explicit = process.env.CHROME_PATH || '';
-  if (explicit) return explicit;
-  const cache = path.join(os.homedir(), '.cache', 'puppeteer', 'chrome');
-  let versions = [];
-  try { versions = fs.readdirSync(cache).filter((e) => e.startsWith('linux-')).sort().reverse(); } catch { versions = []; }
-  for (const v of versions) {
-    const bin = path.join(cache, v, 'chrome-linux64', 'chrome');
-    if (fs.existsSync(bin)) return bin;
-  }
-  for (const bin of ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/snap/bin/chromium']) {
-    if (fs.existsSync(bin)) return bin;
-  }
-  return '';
-}
-
-const chrome = cdp ? '' : findChrome();
-if (chrome && !process.env.CHROME_PATH) process.env.CHROME_PATH = chrome;
-const engineLabel = cdp
-  ? 'attached Chrome via CDP'
-  : (chrome ? 'puppeteer + stealth · ' + path.basename(path.dirname(path.dirname(chrome))) : 'puppeteer + stealth · bundled browser');
-const ENGINE = engineLabel;
+const TRANSPORT = noTransport ? 'direct HTTP API' : 'OpenMinis page (execute_js)';
 
 const banner = [
   c.magenta(c.bold('Q W E N   A G E N T   P R O X Y')),
-  c.dim('OpenAI-compatible Qwen chat + tools, served from a real page'),
-]. join(NL);
+  c.dim('OpenAI-compatible Qwen chat + tools, served from the OpenMinis WKWebView'),
+].join(NL);
 
+const clipPlain = (text, max) => {
+  const plain = String(text).replace(/\u001b\[[0-9;]*m/g, '');
+  return plain.length <= max ? plain : plain.slice(0, max - 1) + '…';
+};
 const fail = (msg, hint) => {
-  process.stdout.write(NL + box([c.red('✗ ' + msg)].concat(hint ? ['', c.gray(hint)] : []), 'stopped') + NL + NL);
+  const budget = width - 6;
+  const lines = [c.red(clipPlain('✗ ' + msg, budget))];
+  if (hint) {
+    lines.push('');
+    for (const part of String(hint).split(NL)) lines.push(c.gray(clipPlain(part, budget)));
+  }
+  process.stdout.write(NL + box(lines, 'stopped') + NL + NL);
   process.exit(1);
 };
 
@@ -124,7 +114,7 @@ process.stdout.write(NL + '  ' + banner.split(NL).join(NL + '  ') + NL + NL);
 
 if (nodeMajor < 18) fail('Node ' + process.versions.node + ' is too old', 'need Node 18.17 or newer');
 
-const missing = ['express', 'puppeteer-extra', 'puppeteer', 'winston'].filter((d) => {
+const missing = ['express', 'winston', 'axios'].filter((d) => {
   try { fs.statSync(path.join(ROOT, 'node_modules', d)); return false; } catch { return true; }
 });
 if (missing.length) fail('dependencies are not installed: ' + missing.join(', '), 'run:  npm install');
@@ -133,19 +123,33 @@ const tokensFile = path.join(ROOT, process.env.SESSION_DIR || 'session', 'tokens
 const readTokens = () => {
   try { return JSON.parse(fs.readFileSync(tokensFile, 'utf8')); } catch { return []; }
 };
+const isLive = (t) => !t.invalid && (!t.resetAt || new Date(t.resetAt).getTime() <= Date.now());
 const tokens = readTokens();
-const live = tokens.filter((t) => !t.invalid && (!t.resetAt || new Date(t.resetAt).getTime() <= Date.now()));
+const live = tokens.filter(isLive);
+
+const { health } = await import('../src/browser/minis.mjs');
+const minis = health();
+const tabCount = Array.isArray(minis.tabs) ? minis.tabs.length : 0;
+const cliLabel = process.env.MINIS_BROWSER_CLI ? path.basename(process.env.MINIS_BROWSER_CLI) : 'minis-browser-use';
+const minisLabel = minis.ok ? cliLabel + ' · ' + tabCount + ' tab(s)' : 'unavailable (' + (minis.code || 'error') + ')';
 
 process.stdout.write(box([
   kv('bind', host + ':' + port),
   kv('transport', TRANSPORT, c.green),
-  kv('engine', ENGINE, c.blue),
+  kv('browser', minisLabel, minis.ok ? c.green : c.red),
   kv('accounts', String(live.length) + ' active / ' + tokens.length + ' total', live.length ? c.green : c.yellow),
   kv('node', process.versions.node),
 ], 'preflight') + NL + NL);
 
+if (!minis.ok) {
+  fail('OpenMinis is not reachable: ' + (minis.message || minis.code), [
+    'open the Minis app (>= 1.14) with a browser tab, then retry',
+    'custom path: MINIS_BROWSER_CLI=/usr/local/bin/minis-browser-use npm start'
+  ].join(NL));
+}
+
 const runLogin = () => new Promise((resolve) => {
-  process.stdout.write(c.gray('  opening the Qwen login flow — finish it in the browser window' + NL + NL));
+  process.stdout.write(c.gray('  sign in to Qwen in the OpenMinis browser, then confirm here' + NL + NL));
   const child = spawn(process.execPath, [path.join(ROOT, 'scripts', 'auth.js')], { cwd: ROOT, stdio: 'inherit' });
   child.on('exit', (code) => resolve(code === 0));
 });
@@ -178,7 +182,7 @@ const waitListening = async (ms) => {
       fail('no active Qwen account', 'run  npm run login  once in an interactive shell');
     }
     const ok = await runLogin();
-    const after = readTokens().filter((t) => !t.invalid && (!t.resetAt || new Date(t.resetAt).getTime() <= Date.now()));
+    const after = readTokens().filter(isLive);
     if (!ok || !after.length) fail('login did not produce an active account', 'rerun:  npm run login');
     process.stdout.write(NL + c.green('  ✓ account ready: ' + after[0].id) + NL + NL);
   }
@@ -213,10 +217,10 @@ const waitListening = async (ms) => {
   ], 'ready') + NL + NL);
   process.stdout.write([
     c.gray('  client    ') + 'base_url = http://' + primary + ':' + port + '/api/v1   api_key = anything',
-    c.gray('  transport ') + TRANSPORT + (noTransport ? '' : c.gray(' · deltas from the page')),
+    c.gray('  browser   ') + minisLabel,
     c.gray('  logs      ') + 'stdout, telemetry lines UISTAT / NATIVE',
     c.gray('  stop      ') + 'Ctrl+C',
-    c.gray('  docs      ') + 'docs/architecture.md · docs/tool-calling.md · docs/troubleshooting.md',
+    c.gray('  docs      ') + 'README.md · docs/openminis.md · docs/troubleshooting.md',
     ''
   ].join(NL));
 })().catch((e) => fail('unexpected: ' + ((e && e.message) || e)));

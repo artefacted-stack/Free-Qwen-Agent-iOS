@@ -1,9 +1,9 @@
 {
   "name": "free-qwen-agent-ios",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
-  "description": "OpenAI-compatible Qwen chat and tool calling served from inside a real logged-in chat.qwen.ai page (no WAF defeat)",
+  "description": "OpenAI-compatible Qwen proxy that drives the OpenMinis WKWebView (minis-browser-use) instead of a scripted client — no puppeteer, no WAF defeat",
   "bin": {
     "qwen-agent-proxy": "bin/cli.mjs"
   },
@@ -17,9 +17,8 @@
     "auth": "node scripts/auth.js",
     "models:sync": "node scripts/sync_models.js",
     "smoke": "node scripts/smoke_test.js",
-    "ui:publish": "sh tools/publish.sh",
-    "ui:patch": "node tools/patch_ui.mjs",
-    "test": "node tests/test_v4.mjs && node tests/test_partial.mjs && node tests/test_rewrite.mjs && node tests/test_tools.mjs && node tests/test_toolleak.mjs"
+    "mock": "node mock/daemon.mjs",
+    "test": "node tests/test_cli_contract.mjs && node tests/test_tools.mjs && node tests/test_minis_transport.mjs && node tests/test_server_e2e.mjs"
   },
   "dependencies": {
     "ali-oss": "^6.23.0",
@@ -31,9 +30,6 @@
     "multer": "^2.0.0",
     "node-fetch": "^3.3.2",
     "openai": "^4.104.0",
-    "puppeteer": "^24.31.0",
-    "puppeteer-extra": "^3.3.6",
-    "puppeteer-extra-plugin-stealth": "^2.11.2",
     "winston": "^3.17.0"
   },
   "repository": {

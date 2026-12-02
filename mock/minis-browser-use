@@ -1,0 +1,128 @@
+#!/usr/bin/env node
+// Mock of OpenMinis' `minis-browser-use`: same CLI surface, same JSON envelope,
+// same awkward bits (a wedged call really hangs). Talks to mock/daemon.mjs,
+// which keeps the single JS context the app would keep.
+import http from 'node:http';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const NL = String.fromCharCode(10);
+const PORT = Number(process.env.MOCK_PORT || 8399);
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const HELP = `minis-browser-use (mock) - Drive the in-app WebView from the shell
+
+USAGE:
+  minis-browser-use <action> [options]
+  minis-browser-use --json '<json>'
+
+ACTIONS: navigate, execute_js, list_tabs, get_page_info, new_tab, close_tab,
+         screenshot, click, type, get_text, wait_for_dom_stable, ...
+
+OPTIONS:
+  --json '<s>'  full input object
+  -q, --quiet   output only the data field
+  -h, --help
+
+ENV: MOCK_PORT, MOCK_MODE (grow|rewrite|newnode|tooljson|native|native_tools|slow),
+     MOCK_ANSWER, MOCK_OLD, MOCK_CHUNK_MS, MOCK_CHUNK, MOCK_HANG_MS
+`;
+
+const argv = process.argv.slice(2);
+if (!argv.length || argv.includes('--help') || argv.includes('-h')) {
+  process.stderr.write(HELP);
+  process.exit(0);
+}
+const quiet = argv.includes('-q') || argv.includes('--quiet');
+
+function findArg(name) {
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === name) return argv[i + 1];
+    if (argv[i].startsWith(name + '=')) return argv[i].slice(name.length + 1);
+  }
+  return '';
+}
+
+function buildInput() {
+  const json = findArg('--json');
+  if (json) {
+    try { return JSON.parse(json); } catch { return null; }
+  }
+  const action = argv[0];
+  const input = { action };
+  const map = {
+    '--url': 'url', '--selector': 'selector', '--text': 'text', '--script': 'script',
+    '--tab-id': 'tab_id', '--timeout': 'timeout', '--direction': 'direction', '--amount': 'amount'
+  };
+  for (const [flag, key] of Object.entries(map)) {
+    const v = findArg(flag);
+    if (v) input[key] = key === 'tab_id' || key === 'timeout' || key === 'amount' ? Number(v) : v;
+  }
+  return input;
+}
+
+function post(body, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const payload = JSON.stringify(body);
+    const req = http.request({ host: '127.0.0.1', port: PORT, path: '/action', method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) }, timeout: timeoutMs }, (res) => {
+      let out = '';
+      res.on('data', (c) => { out += c; });
+      res.on('end', () => {
+        try { resolve(JSON.parse(out || '{}')); } catch (e) { reject(e); }
+      });
+    });
+    req.on('timeout', () => { req.destroy(new Error('ETIMEDOUT')); });
+    req.on('error', reject);
+    req.end(payload);
+  });
+}
+
+
+async function ensureDaemon() {
+  try {
+    await post({ action: '__ping' }, 800);
+    return;
+  } catch {
+    const child = spawn(process.execPath, [path.join(HERE, 'daemon.mjs')], {
+      detached: true,
+      stdio: 'ignore',
+      env: process.env
+    });
+    child.unref();
+    for (let i = 0; i < 40; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      try { await post({ action: '__ping' }, 400); return; } catch { /* retry */ }
+    }
+    throw new Error('mock daemon did not start');
+  }
+}
+
+const emit = (obj) => process.stdout.write(JSON.stringify(obj) + NL);
+
+(async () => {
+  const input = buildInput();
+  if (!input || !input.action) {
+    emit({ ok: false, tool: 'minis-browser-use', action: 'execute', error: { code: 'INVALID_ARGS', message: 'invalid arguments' } });
+    process.exit(2);
+  }
+  await ensureDaemon();
+  const waitMs = 45000 + 5000;
+  let data;
+  try {
+    data = await post(input, waitMs);
+  } catch (e) {
+    emit({ ok: false, tool: 'minis-browser-use', action: input.action, error: { code: 'INTERNAL_ERROR', message: String((e && e.message) || e) } });
+    process.exit(1);
+  }
+  if (!data || data.ok === false) {
+    const err = (data && data.error) || { code: 'INTERNAL_ERROR', message: 'browser action failed' };
+    emit({ ok: false, tool: 'minis-browser-use', action: input.action, error: err });
+    process.exit(1);
+  }
+  const payload = { ok: true, tool: 'minis-browser-use', action: input.action, data, timestamp: new Date().toISOString() };
+  emit(quiet ? data : payload);
+  process.exit(0);
+})().catch((e) => {
+  emit({ ok: false, tool: 'minis-browser-use', action: 'execute', error: { code: 'INTERNAL_ERROR', message: String((e && e.message) || e) } });
+  process.exit(1);
+});

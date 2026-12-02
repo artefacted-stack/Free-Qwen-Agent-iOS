@@ -1,0 +1,141 @@
+// OpenMinis bridge: every page interaction is one `minis-browser-use` call.
+// Contract: minis-browser-use --json '{"action":…}' -> {ok,tool,action,data:{text,…}}
+// execute_js runs through callAsyncJavaScript (top-level return/await, 45s bound).
+import { spawnSync } from 'node:child_process';
+
+const CLI = process.env.MINIS_BROWSER_CLI || 'minis-browser-use';
+const DEFAULT_TIMEOUT = Number(process.env.MINIS_CALL_TIMEOUT || 50000);
+const EVAL_TIMEOUT_CEILING = 44000;
+
+export class MinisError extends Error {
+  constructor(code, message, meta) {
+    super(message);
+    this.name = 'MinisError';
+    this.code = code;
+    this.meta = meta || {};
+  }
+}
+
+export function cliName() {
+  return CLI;
+}
+
+function runOnce(args, timeoutMs) {
+  const res = spawnSync(CLI, args, {
+    encoding: 'utf8',
+    timeout: timeoutMs,
+    killSignal: 'SIGKILL',
+    maxBuffer: 32 * 1024 * 1024
+  });
+  if (res.error) {
+    if (res.error.code === 'ETIMEDOUT') throw new MinisError('CLI_TIMEOUT', CLI + ' did not answer in ' + timeoutMs + 'ms');
+    if (res.error.code === 'ENOENT') throw new MinisError('CLI_MISSING', CLI + ' not found — is the OpenMinis shell mounted?');
+    throw new MinisError('CLI_FAILED', String(res.error.message || res.error));
+  }
+  const out = String(res.stdout || '').trim();
+  if (!out) {
+    const err = String(res.stderr || '').trim();
+    throw new MinisError('CLI_EMPTY', err || (CLI + ' printed nothing (exit ' + res.status + ')'));
+  }
+  let env = null;
+  try {
+    env = JSON.parse(out);
+  } catch {
+    const at = out.indexOf('{');
+    try { env = JSON.parse(out.slice(at)); } catch { throw new MinisError('CLI_BAD_JSON', out.slice(0, 300)); }
+  }
+  if (env && env.ok === false) {
+    const e = env.error || {};
+    throw new MinisError('CLI_ERROR_' + String(e.code || 'unknown'), String(e.message || 'browser action failed'), { action: env.action });
+  }
+  return (env && env.data) || {};
+}
+
+// #245: a wedged tab pool makes calls hang; the app reclaims the tab and the
+// retry lands on a fresh WebView, so one transparent retry is worth it.
+export function action(name, params, opts = {}) {
+  const payload = JSON.stringify(Object.assign({ action: name }, params || {}));
+  const timeoutMs = Math.min(Number(opts.timeoutMs || DEFAULT_TIMEOUT), EVAL_TIMEOUT_CEILING + 5000);
+  const attempts = name === 'execute_js' ? 2 : 1;
+  let lastErr = null;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return runOnce(['--json', payload], timeoutMs);
+    } catch (e) {
+      lastErr = e;
+      const recoverable = e.code === 'CLI_TIMEOUT' || /stuck action|cancelled|replaced|list_tabs/i.test(String(e.message));
+      if (!recoverable || i === attempts - 1) break;
+    }
+  }
+  throw lastErr;
+}
+
+export function evalJs(script, opts = {}) {
+  const params = { action: 'execute_js', script: String(script) };
+  if (opts.tabId != null) params.tab_id = Number(opts.tabId);
+  const data = action('execute_js', params, { timeoutMs: opts.timeoutMs });
+  const text = data && typeof data.text === 'string' ? data.text : '';
+  if (!text) return null;
+  try { return JSON.parse(text); } catch { return text; }
+}
+
+export function listTabs() {
+  const data = action('list_tabs', {});
+  const raw = data && typeof data.text === 'string' ? data.text : '';
+  try { return JSON.parse(raw); } catch { return raw; }
+}
+
+export function navigate(url, opts = {}) {
+  const params = { action: 'navigate', url: String(url) };
+  if (opts.tabId != null) params.tab_id = Number(opts.tabId);
+  return action('navigate', params, { timeoutMs: opts.timeoutMs || 60000 });
+}
+
+export function newTab(url) {
+  return action('new_tab', url ? { action: 'new_tab', url } : {});
+}
+
+export function pageInfo() {
+  return action('get_page_info', {});
+}
+
+export function health() {
+  try {
+    const tabs = listTabs();
+    return { ok: true, tabs };
+  } catch (e) {
+    return { ok: false, code: e.code, message: e.message };
+  }
+}
+
+// Page adapter handed to the transport. Same surface the puppeteer build had,
+// so the orchestration code stays transport-agnostic.
+export function createPage(opts = {}) {
+  const page = {
+    kind: 'minis',
+    tabId: opts.tabId,
+    evalJson(script, o = {}) {
+      return evalJs(script, { tabId: o.tabId != null ? o.tabId : page.tabId, timeoutMs: o.timeoutMs });
+    },
+    navigate(url, o = {}) {
+      return navigate(url, { tabId: o.tabId != null ? o.tabId : page.tabId, timeoutMs: o.timeoutMs });
+    },
+    info() { return pageInfo(); },
+    tabs() { return listTabs({}); }
+  };
+  return page;
+}
+
+export function ensureChatPage(page, targetUrl) {
+  const url = String(targetUrl || 'https://chat.qwen.ai/');
+  let info = null;
+  try { info = page.info(); } catch (e) { throw new MinisError('NO_PAGE', 'browser is not reachable: ' + e.message); }
+  const text = String((info && info.text) || '');
+  const current = (text.match(/https?:\/\/[^\s"']+/) || [])[0] || '';
+  if (current && current.indexOf(new URL(url).host) >= 0) {
+    const probe = page.evalJson('const a = document.querySelector("textarea"); return JSON.stringify({ok: !!a, url: location.href});', { timeoutMs: 15000 });
+    if (probe && probe.ok) return { navigated: false, url: probe.url || current };
+  }
+  page.navigate(url);
+  return { navigated: true, url };
+}
