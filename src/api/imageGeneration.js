@@ -1,5 +1,4 @@
 // imageGeneration.js - Модуль для генерации изображений через Qwen Image API
-import axios from 'axios';
 import { logInfo, logError, logDebug } from '../logger/index.js';
 
 const DASHSCOPE_API_BASE = 'https://dashscope-intl.aliyuncs.com/api/v1';
@@ -55,16 +54,18 @@ export async function generateImage(prompt, model = 'qwen-image-plus', options =
             ? `${DASHSCOPE_API_BASE}/services/aigc/text2image/image-synthesis`
             : `${DASHSCOPE_API_BASE}/services/aigc/text2image/image-synthesis`;
 
-        const response = await axios.post(endpoint, payload, {
+        const response = await fetch(endpoint, {
+            method: 'POST',
             headers: {
                 'Authorization': `Bearer ${apiKey}`,
                 'Content-Type': 'application/json',
-                'X-DashScope-Async': isWanModel ? 'enable' : undefined
+                'X-DashScope-Async': isWanModel ? 'enable' : ''
             },
-            timeout: 120000
+            body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(120000)
         });
 
-        const data = response.data;
+        const data = await response.json();
 
         // Асинхронный режим - получаем task_id и опрашиваем статус
         if (data.output?.task_id) {
@@ -110,16 +111,11 @@ async function pollTaskStatus(taskId, apiKey) {
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
         try {
-            const response = await axios.get(
-                `${DASHSCOPE_API_BASE}/tasks/${taskId}`,
-                {
-                    headers: {
-                        'Authorization': `Bearer ${apiKey}`
-                    }
-                }
-            );
+            const response = await fetch(`${DASHSCOPE_API_BASE}/tasks/${taskId}`, {
+                headers: { 'Authorization': `Bearer ${apiKey}` }
+            });
 
-            const task = response.data;
+            const task = await response.json();
             const taskStatus = task.output?.task_status;
 
             logDebug(`Статус задачи ${taskId}: ${taskStatus} (попытка ${attempt + 1}/${maxAttempts})`);
@@ -181,11 +177,9 @@ export async function checkImageApiAvailability() {
 
     try {
         // Простой тестовый запрос для проверки API
-        await axios.get(`${DASHSCOPE_API_BASE}/models`, {
-            headers: {
-                'Authorization': `Bearer ${apiKey}`
-            },
-            timeout: 5000
+        await fetch(`${DASHSCOPE_API_BASE}/models`, {
+            headers: { 'Authorization': `Bearer ${apiKey}` },
+            signal: AbortSignal.timeout(5000)
         });
         return true;
     } catch (error) {

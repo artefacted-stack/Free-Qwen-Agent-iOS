@@ -1,4 +1,4 @@
-import express from 'express';
+import express from '../http/app.js';
 import { sendMessage, getAllModels, getApiKeys, createChatV2, pollQwenTaskStatus, extractMediaUrl, pagePool, extractAuthToken, deleteChatV2 } from './chat.js';
 import { getAuthenticationStatus, getBrowserContext } from '../browser/browser.js';
 import { checkAuthentication } from '../browser/auth.js';
@@ -8,7 +8,7 @@ import { getStsToken, uploadFileToQwen } from './fileUpload.js';
 import { loadHistory, saveHistory } from './chatHistory.js';
 import { generateImage, getAvailableImageModels, checkImageApiAvailability } from './imageGeneration.js';
 import { MAX_FILE_SIZE, UPLOADS_DIR, DEFAULT_MODEL, STREAMING_CHUNK_DELAY, ALLOW_UNSCOPED_SESSION_CHAT_RESTORE, AUTO_DELETE_CHATS, DELETE_FAILED_CHATS } from '../config.js';
-import multer from 'multer';
+import multer from '../http/multipart.js';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
@@ -685,14 +685,14 @@ async function handleStreamingResponse(res, mappedModel, messageContent, chatId,
         } else if (result.choices?.[0]?.message) {
             const content = String(result.choices[0].message.content || '');
             const codePoints = Array.from(content);
-            const chunkSize = 16;
+            const chunkSize = 64;
             for (let i = 0; i < codePoints.length; i += chunkSize) {
                 writeSse({
                     id: 'chatcmpl-stream', object: 'chat.completion.chunk',
                     created: Math.floor(Date.now() / 1000), model: mappedModel,
                     choices: [{ index: 0, delta: { content: codePoints.slice(i, i + chunkSize).join('') }, finish_reason: null }]
                 });
-                await new Promise(r => setTimeout(r, STREAMING_CHUNK_DELAY));
+                if (STREAMING_CHUNK_DELAY > 0) await new Promise(r => setTimeout(r, STREAMING_CHUNK_DELAY));
             }
         }
 

@@ -24,10 +24,15 @@ export const PAGE_TIMEOUT = Number(process.env.PAGE_TIMEOUT) || 120_000;
 export const AUTH_TIMEOUT = Number(process.env.AUTH_TIMEOUT) || 120_000;
 export const NAVIGATION_TIMEOUT = Number(process.env.NAVIGATION_TIMEOUT) || 60_000;
 export const RETRY_DELAY = Number(process.env.RETRY_DELAY) || 2_000;
-export const STREAMING_CHUNK_DELAY = Number(process.env.STREAMING_CHUNK_DELAY) || 20;
+// Пауза между чанками ответа (мс). 0 = отдавать сразу, как только сокет готов:
+// на iPhone любой setTimeout на каждый чанк растягивает длинный ответ на секунды.
+export const STREAMING_CHUNK_DELAY = process.env.STREAMING_CHUNK_DELAY === undefined
+    ? 0
+    : Number(process.env.STREAMING_CHUNK_DELAY) || 0;
 
 // ─── Лимиты ─────────────────────────────────────────────────────────────────
-export const PAGE_POOL_SIZE = Number(process.env.PAGE_POOL_SIZE) || 3;
+// 2 вкладки Qwen по умолчанию: на телефоне каждая вкладка WKWebView стоит памяти.
+export const PAGE_POOL_SIZE = Number(process.env.PAGE_POOL_SIZE) || 2;
 export const MAX_FILE_SIZE = Number(process.env.MAX_FILE_SIZE) || 10 * 1024 * 1024; // 10 MB
 export const MAX_HISTORY_LENGTH = Number(process.env.MAX_HISTORY_LENGTH) || 100;
 export const MAX_RETRY_COUNT = Number(process.env.MAX_RETRY_COUNT) || 3;

@@ -10,13 +10,20 @@ of imitating it. Nothing here solves a challenge or reimplements a signature.
 There is no headless browser in this project: the page is the **OpenMinis WKWebView**, the one the
 user is signed into. That is also why the proxy is small — no Chromium, no stealth plugin, no CDP.
 
+The process itself has **no runtime dependencies**: `node_modules` does not exist, `express` and
+`multer` are replaced by `src/http/*`, HTTP client calls use the global `fetch`, and logging is
+inline. Inside the OpenMinis sandbox the filesystem is emulated, so removing 247 packages also
+removes 247 start-up file-system hits.
+
 ## Layers
 
 ```
 OpenAI client
   │  POST /api/chat/completions   (OpenAI schema)
   ▼
-index.js / src/api/routes.js                 express, streaming, error mapping
+index.js / src/api/routes.js                 HTTP routes, streaming, error mapping
+  │  src/http/app.js — express-compatible router on node:http (zero deps)
+  │  src/http/multipart.js — multipart → disk (zero deps)
   │  buildCombinedTools / toolsToPrompt / applyToolPrompt
   │  const qwenTools = null            ← Qwen Chat web API has no tool schema
   ▼

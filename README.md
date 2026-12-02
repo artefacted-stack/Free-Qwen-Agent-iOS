@@ -5,10 +5,12 @@ OpenAI-compatible Qwen chat and **tool calling**, driven inside the OpenMinis WK
 No puppeteer, no Chromium, no CDP, no challenge solving. The proxy asks the browser the user is
 already signed into to send the request, so Aliyun Baxia never sees a scripted client.
 
+**Zero runtime dependencies** — no `node_modules`, no `npm install`. Node built-ins only, so the
+whole thing starts instantly inside the OpenMinis app sandbox on an iPhone.
+
 ```sh
 git clone https://github.com/artefacted-stack/Free-Qwen-Agent-iOS.git
 cd Free-Qwen-Agent-iOS
-npm install
 npm start
 ```
 
@@ -99,6 +101,10 @@ No API key is required — put anything in `Authorization`.
 | `MINIS_BROWSER_CLI` | `minis-browser-use` | path to the app CLI |
 | `MINIS_CALL_TIMEOUT` | `50000` | per-call bound in ms |
 | `MINIS_TAB_ID` | active tab | pin a tab |
+| `PAGE_POOL_SIZE` | `2` | chat tabs kept warm (memory) |
+| `BODY_LIMIT` | `8mb` | JSON body cap |
+| `LOG_TO_FILE` | off | write `logs/*.log` (slow on the sandbox FS) |
+| `STREAMING_CHUNK_DELAY` | `0` | pause between SSE chunks, ms |
 | `QWEN_UI_TRANSPORT` | `1` from the CLI | page transport; unset for direct HTTP |
 | `QWEN_NATIVE_ALL` | — | body substitution for every request |
 | `QWEN_LIVE` | — | forward DOM deltas (see limits) |
@@ -109,7 +115,9 @@ No API key is required — put anything in `Authorization`.
 
 ```
 bin/cli.mjs              banner, preflight against OpenMinis, login, ready panel
-index.js                 express app, account menu, shutdown
+index.js                 HTTP server wiring, account menu, shutdown
+src/http/app.js          express-compatible router on node:http (no deps)
+src/http/multipart.js    multipart upload to disk (replaces multer)
 src/api/                 chat, routes, history, upload, models, tokens
 src/browser/minis.mjs    the only place that talks to minis-browser-use
 src/browser/uiChat.mjs   step scripts, reconciliation, tool contract
@@ -119,6 +127,26 @@ mock/                    mock CLI + daemon (fake WKWebView, real CLI contract)
 tests/                   contract, transport, tool protocol, full server e2e
 docs/                    architecture, openminis, tool calling, troubleshooting
 ```
+
+## On an iPhone
+
+The proxy runs inside the OpenMinis sandbox, where Node talks to an emulated filesystem: every
+package that has to be resolved is a real file-system hit, and every log flush costs latency. The
+build is tuned for that:
+
+| what | before | now |
+|---|---|---|
+| runtime packages | 247 (puppeteer, openai, axios, ali-oss, winston, morgan…) | **0** |
+| `node_modules` | 60 MB | **absent** |
+| install step | `npm install` (~20 s, 4.8 MB) | none |
+| boot to `GET /api/models` 200 | ~360 ms | ~295 ms (fast SSD; the gap widens on the phone) |
+| SSE chunks | 16 chars, 20 ms apart | 64 chars, no artificial pause |
+| chat tabs | 3 | 2 |
+| logs | winston × 4 files always | stdout only unless `LOG_TO_FILE=1` |
+
+HTTP is `node:http` plus a small express-compatible router, uploads are parsed in
+`src/http/multipart.js`. Both are covered by `tests/test_http_shim.mjs`, so the route code kept
+working unchanged.
 
 ## Tool call
 
@@ -141,10 +169,11 @@ npm test
 ```
 
 ```
+tests/test_http_shim.mjs        router: params, query, JSON, 400/404/500, SSE, multipart
 tests/test_cli_contract.mjs     envelope, -q, error envelope, wedged call bounded
 tests/test_tools.mjs            composePrompt, tool protocol, no duplication
 tests/test_minis_transport.mjs  grow / newnode / rewrite / live / tooljson / native
-tests/test_server_e2e.mjs       express + mock CLI: HTTP 200, exact text, exact stream
+tests/test_server_e2e.mjs       real server + mock CLI: HTTP 200, exact text, exact stream
 ```
 
 ## Known limits

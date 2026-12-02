@@ -1,5 +1,4 @@
-import express from 'express';
-import bodyParser from 'body-parser';
+import express from './src/http/app.js';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -13,6 +12,7 @@ import { prompt } from './src/utils/prompt.js';
 import { FORGETMEAI_WATERMARK } from './src/utils/branding.js';
 import { PORT, HOST } from './src/config.js';
 
+const BODY_LIMIT = process.env.BODY_LIMIT || '8mb';
 const app = express();
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -46,8 +46,8 @@ function ensureNonInteractiveTokens() {
 }
 
 app.use(logHttpRequest);
-app.use(bodyParser.json({ limit: '150mb' }));
-app.use(bodyParser.urlencoded({ limit: '150mb', extended: true }));
+app.use(express.json({ limit: BODY_LIMIT }));
+app.use(express.urlencoded({ limit: BODY_LIMIT, extended: true }));
 
 app.use((err, req, res, next) => {
     const isJsonSyntaxError = err instanceof SyntaxError && err.status === 400 && Object.prototype.hasOwnProperty.call(err, 'body');
@@ -103,16 +103,7 @@ async function handleShutdown() {
 }
 
 async function startServer() {
-    console.log(`
-███████ ██████  ███████ ███████  ██████  ██     ██ ███████ ███    ██  █████  ██████  ██ 
-██      ██   ██ ██      ██      ██    ██ ██     ██ ██      ████   ██ ██   ██ ██   ██ ██ 
-█████   ██████  █████   █████   ██    ██ ██  █  ██ █████   ██ ██  ██ ███████ ██████  ██ 
-██      ██   ██ ██      ██      ██ ▄▄ ██ ██ ███ ██ ██      ██  ██ ██ ██   ██ ██      ██ 
-██      ██   ██ ███████ ███████  ██████   ███ ███  ███████ ██   ████ ██   ██ ██      ██ 
-                                    ▀▀                                                    
-   API-прокси для Qwen
-   ${FORGETMEAI_WATERMARK}
-`);
+    logInfo('Qwen agent proxy -> ' + host + ':' + port);
 
     logInfo('Запуск сервера...');
 
@@ -167,11 +158,9 @@ async function startServer() {
         ensureNonInteractiveTokens();
     }
 
-    // Qwen blocks headless automation (CDP evaluate hangs). Allow a headed run
-    // via QWEN_VISIBLE=1 so the page renders normally and any one-time
-    // verification can be passed; the session then persists.
-    const visibleMode = ['1', 'true', 'yes', 'on'].includes(String(process.env.QWEN_VISIBLE || '').toLowerCase());
-    const browserInitialized = await initBrowser(visibleMode);
+    // Транспорт — уже открытая вкладка OpenMinis, поэтому «режим видимости»
+    // и запуск Chromium больше не нужны.
+    const browserInitialized = await initBrowser();
     if (!browserInitialized) {
         logError('Не удалось инициализировать браузер. Завершение работы.');
         process.exit(1);
@@ -180,31 +169,9 @@ async function startServer() {
     try {
         app.listen(port, host, () => {
             const displayHost = host === '0.0.0.0' ? 'localhost' : host;
-            logInfo(`Сервер запущен на ${host}:${port}`);
-            logInfo(`API доступен по адресу: http://${displayHost}:${port}/api`);
-            logInfo('Для проверки статуса авторизации: GET /api/status');
-            logInfo('Для отправки сообщения: POST /api/chat');
-            logInfo('Для получения списка моделей: GET /api/models');
-            logInfo('======================================================');
-            logInfo('API v2 - История чатов хранится на серверах Qwen');
-            logInfo('Создать новый чат: POST /api/chats');
-            logInfo('Отправить сообщение: POST /api/chat (с chatId и parentId)');
-            logInfo('======================================================');
-            logInfo('Доступно 25 моделей Qwen (через систему маппинга):');
-            logInfo('- Стандартные: qwen-max, qwen-plus, qwen-turbo и их latest-версии');
-            logInfo('- Coder: qwen3-coder-plus, qwen2.5-coder-*b-instruct (0.5b - 32b)');
-            logInfo('- Визуальные: qwen-vl-max, qwen-vl-plus и их latest-версии');
-            logInfo('- Qwen 3: qwen3, qwen3-max, qwen3-plus, qwen3-omni-flash');
-            logInfo('- Qwen 3.5: qwen3.5-plus, qwen3.5-flash, qwen3.5-397b-a17b, qwen3.5-122b-a10b, qwen3.5-27b, qwen3.5-35b-a3b');
-            logInfo('======================================================');
-            logInfo('Формат JSON запроса на чат:');
-            logInfo('{ "message": "текст сообщения", "model": "название модели (опционально)", "chatId": "ID чата (опционально)", "parentId": "ID родительского сообщения (опционально)" }');
-            logInfo('Пример первого запроса: { "message": "Привет, как дела?" }');
-            logInfo('Пример второго запроса: { "message": "А что ты умеешь?", "chatId": "полученный_id_чата", "parentId": "полученный_parentId" }');
-            logInfo('======================================================');
-            logInfo('Поддержка OpenAI совместимого API: POST /api/chat/completions');
-            logInfo('В ответе возвращаются chatId и parentId для продолжения диалога');
-            logInfo('======================================================');
+            logInfo('Сервер запущен на ' + host + ':' + port);
+            logInfo('OpenAI base: http://' + displayHost + ':' + port + '/api/v1   models: GET /api/models');
+            logInfo('Транспорт: ' + (process.env.QWEN_UI_TRANSPORT === '1' ? 'страница OpenMinis (execute_js)' : 'прямой HTTP API'));
 
             getApiKeys();
             getAvailableModelsFromFile();

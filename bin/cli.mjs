@@ -114,12 +114,10 @@ process.stdout.write(NL + '  ' + banner.split(NL).join(NL + '  ') + NL + NL);
 
 if (nodeMajor < 18) fail('Node ' + process.versions.node + ' is too old', 'need Node 18.17 or newer');
 
-const missing = ['express', 'winston', 'axios'].filter((d) => {
-  try { fs.statSync(path.join(ROOT, 'node_modules', d)); return false; } catch { return true; }
-});
-if (missing.length) fail('dependencies are not installed: ' + missing.join(', '), 'run:  npm install');
+const engineMajor = Number((process.versions.node.split('.')[1] || '0'));
+if (nodeMajor === 18 && engineMajor < 17) fail('Node ' + process.versions.node + ' is too old', 'need Node 18.17 or newer');
 
-const tokensFile = path.join(ROOT, process.env.SESSION_DIR || 'session', 'tokens.json');
+const tokensFile = path.resolve(ROOT, process.env.SESSION_DIR || 'session', 'tokens.json');
 const readTokens = () => {
   try { return JSON.parse(fs.readFileSync(tokensFile, 'utf8')); } catch { return []; }
 };
