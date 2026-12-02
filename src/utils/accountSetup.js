@@ -22,17 +22,18 @@ export async function addAccountInteractive() {
     logInfo('======================================================');
     logInfo('Добавление нового аккаунта Qwen');
     logInfo(formatForgetMeAiWatermark());
-    logInfo('Вкладка браузера откроется на переднем плане в OpenMinis.');
-    logInfo('Войдите в Qwen в этой вкладке — токен подхватится сам, консоль ждёт до 5 минут.');
+    logInfo('Открой в OpenMinis браузер, перейди на https://chat.qwen.ai и войди в аккаунт.');
+    logInfo('Вкладку прокси не открывает и не перезагружает — он только читает токен из твоей вкладки.');
+    logInfo('Как войдёшь, вернись в терминал: жду до 10 минут, токен подхватится сам.');
     logInfo('======================================================');
 
-    const ok = await initBrowser(true);
+    const ok = await initBrowser({ announce: false });
     if (!ok) {
         logError('Не удалось запустить браузер: minis-browser-use не отвечает.');
         return null;
     }
 
-    let token = await waitForLogin(300000);
+    let token = await waitForLogin(600000);
 
     if (!token) {
         token = loadAuthToken();
@@ -40,7 +41,7 @@ export async function addAccountInteractive() {
     }
 
     if (!token) {
-        logError('Токен не был получен за 5 минут. Войдите в Qwen во вкладке OpenMinis и повторите: npm run login');
+        logError('Токен не появился за 10 минут. Открой chat.qwen.ai в браузере OpenMinis, войди и повтори: npm run login');
         await shutdownBrowser();
         return null;
     }
@@ -94,11 +95,11 @@ export async function reloginAccountInteractive() {
 
     logInfo(`Повторная авторизация для ${account.id}`);
     logInfo(formatForgetMeAiWatermark());
-    logInfo('Вкладка откроется на переднем плане — войдите в Qwen, ожидание до 5 минут.');
-    const ok = await initBrowser(true);
+    logInfo('Открой chat.qwen.ai в браузере OpenMinis и войди — жду до 10 минут, вкладку не трогаю.');
+    const ok = await initBrowser({ announce: false });
     if (!ok) { logError('Не удалось запустить браузер.'); return; }
 
-    const token = await waitForLogin(300000);
+    const token = await waitForLogin(600000);
     await shutdownBrowser();
 
     if (!token) { logError('Токен не получен: войдите в Qwen во вкладке OpenMinis и повторите.'); return; }

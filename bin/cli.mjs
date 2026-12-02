@@ -147,7 +147,7 @@ if (!minis.ok) {
 }
 
 const runLogin = () => new Promise((resolve) => {
-  process.stdout.write(c.gray('  a tab will open in the foreground — sign in to Qwen there, the console waits for it' + NL + NL));
+  process.stdout.write(c.gray('  open the browser in OpenMinis, sign in at chat.qwen.ai, then come back — I read the token from your tab' + NL + NL));
   const child = spawn(process.execPath, [path.join(ROOT, 'scripts', 'auth.js'), '--add'], { cwd: ROOT, stdio: 'inherit' });
   child.on('exit', (code) => resolve(code === 0));
 });

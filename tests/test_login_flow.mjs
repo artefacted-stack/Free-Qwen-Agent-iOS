@@ -1,6 +1,5 @@
-// Login on a cold app: no browser tab yet, and every action that needs a
-// WebView returns NSURLErrorCancelled (-999). That is what the device did on
-// the first `npm run login`, so it must not throw and must end on a real tab.
+// Login against a real (mock) app: the proxy must NOT open or navigate a tab.
+// It only looks for Qwen tabs and reads the session from whichever one has it.
 
 import { startMock } from './mockenv.mjs';
 
@@ -12,35 +11,47 @@ const check = (name, cond, extra) => {
     if (!cond) fails += 1;
 };
 
-const mock = await startMock({ MOCK_COLD_START: '1', MOCK_TOKEN: 'token-' + 'x'.repeat(40) });
+const TOKEN = 'eyJhbGciOiJIUzI1NiJ9.' + 'mock-device-token'.repeat(3);
+const mock = await startMock({ MOCK_COLD_START: '1', MOCK_TOKEN: TOKEN });
 const browser = await import('../src/browser/browser.js?t=' + Date.now());
 const minis = await import('../src/browser/minis.mjs?t=' + Date.now() + 'b');
 
 try {
     check('cold_start_no_tabs', minis.tabs().length === 0, 'tabs=' + minis.tabs().length);
+    check('no_qwen_session_when_empty', browser.findQwenSession() === null);
+    check('no_qwen_tabs_when_empty', browser.qwenTabs().length === 0);
 
+    // initBrowser must not create anything and must not throw.
     let threw = null;
     try {
-        const ok = await browser.initBrowser(true);
+        const ok = await browser.initBrowser();
         check('initBrowser_returns_true', ok === true, 'ok=' + ok);
     } catch (error) {
         threw = error;
     }
-    check('initBrowser_does_not_throw_on_cancel', threw === null, threw ? String(threw.message).slice(0, 60) : '');
+    check('initBrowser_does_not_throw', threw === null, threw ? String(threw.message).slice(0, 60) : '');
+    check('initBrowser_opens_no_tab', minis.tabs().length === 0, 'tabs=' + minis.tabs().length);
 
-    const afterOpen = minis.tabs();
-    check('tab_opened_in_foreground', afterOpen.length === 1, 'tabs=' + afterOpen.length);
-    check('tab_has_url', String(JSON.stringify(afterOpen)).includes('chat.qwen.ai'), JSON.stringify(afterOpen).slice(0, 60));
+    // A tab on the wrong site must be ignored, not driven.
+    minis.newTab('https://example.com/');
+    check('non_qwen_tab_ignored', browser.findQwenSession() === null, 'tabs=' + minis.tabs().length);
 
-    const probe = minis.evalJs('const a = document.querySelector("textarea"); return JSON.stringify({ok: !!a, url: location.href});', { timeoutMs: 15000 });
-    check('page_is_driveable_after_open', !!(probe && probe.ok), JSON.stringify(probe));
+    // The user opens Qwen themselves; the proxy picks the session up from it.
+    minis.newTab('https://chat.qwen.ai/');
+    const qwen = browser.qwenTabs();
+    check('qwen_tab_found', qwen.length === 1, JSON.stringify(qwen).slice(0, 60));
 
-    const token = await browser.waitForLogin(20000);
-    check('waitForLogin_finds_token', typeof token === 'string' && token.length > 20, 'len=' + String(token || '').length);
+    const session = browser.findQwenSession();
+    check('session_found_in_tab', !!(session && session.token), session ? 'where=' + session.where : 'none');
+    check('session_token_matches', !!session && session.token === TOKEN, 'len=' + String(session && session.token).length);
 
+    const token = await browser.waitForLogin(8000);
+    check('waitForLogin_returns_token', token === TOKEN, 'len=' + String(token || '').length);
+
+    // Losing the session must time out instead of hanging forever.
     minis.evalJs('localStorage.removeItem("token"); return "cleared";', { timeoutMs: 10000 });
-    const missing = await browser.waitForLogin(2500);
-    check('waitForLogin_times_out_without_token', missing === null, 'got=' + String(missing).slice(0, 20));
+    const missing = await browser.waitForLogin(3000);
+    check('waitForLogin_times_out', missing === null, 'got=' + String(missing).slice(0, 20));
 } finally {
     mock.stop();
 }

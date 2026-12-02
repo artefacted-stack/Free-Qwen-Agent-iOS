@@ -2,8 +2,8 @@
 // No puppeteer, no Chromium, no CDP — the page IS the app browser the user is
 // already logged into, which is why risk control never fires.
 import { logInfo, logWarn } from '../logger/index.js';
-import { CHAT_PAGE_URL, PAGE_TIMEOUT } from '../config.js';
-import { action, evalJs, health, listTabs, navigate, openVisibleTab, pageInfo, tabs as listOpenTabs } from './minis.mjs';
+import { CHAT_PAGE_URL } from '../config.js';
+import { action, evalJs, health, listTabs, navigate, pageInfo, tabs as listOpenTabs } from './minis.mjs';
 
 export let isAuthenticated = false;
 let contextInstance = null;
@@ -105,22 +105,119 @@ export async function ensureBrowserConnection() {
   return true;
 }
 
-const CHAT_PROBE = 'const a = document.querySelector("textarea"); return JSON.stringify({ok: !!a, url: location.href});';
-const TOKEN_PROBE = 'return localStorage.getItem("token") || "";';
+// Reads whatever the page keeps the session in: `localStorage.token`, any JWT
+// looking value in local storage, or a `token` cookie. The proxy has no idea
+// which one this Qwen build uses, so it takes the first that looks like a token.
+const SESSION_PROBE = [
+  'const out = { token: "", where: "", url: location.href, input: false };',
+  'try { out.input = !!document.querySelector("textarea"); } catch (e) {}',
+  'try { const t = localStorage.getItem("token"); if (t) { out.token = String(t); out.where = "localStorage.token"; } } catch (e) {}',
+  'if (!out.token) {',
+  '  try {',
+  '    for (let i = 0; i < localStorage.length; i++) {',
+  '      const key = localStorage.key(i);',
+  '      const value = String(localStorage.getItem(key) || "");',
+  '      if (/^ey[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\./.test(value)) { out.token = value; out.where = "localStorage." + key; break; }',
+  '    }',
+  '  } catch (e) {}',
+  '}',
+  'if (!out.token) {',
+  '  try {',
+  '    const m = String(document.cookie || "").match(/(?:^|;\\s*)token=([^;]+)/);',
+  '    if (m) { out.token = decodeURIComponent(m[1]); out.where = "cookie.token"; }',
+  '  } catch (e) {}',
+  '}',
+  'return JSON.stringify(out);'
+].join(String.fromCharCode(10));
 
-function pageReady() {
+const QWEN_TAB = /^https?:\/\/([a-z0-9-]+\.)*qwen\.ai\//i;
+
+function unwrap(value) {
+  let depth = 0;
+  let current = value;
+  while (typeof current === 'string' && depth < 3) {
+    const text = current.trim();
+    if (!text || (text[0] !== '{' && text[0] !== '"')) break;
+    try {
+      current = JSON.parse(text);
+    } catch {
+      break;
+    }
+    depth += 1;
+  }
+  return current && typeof current === 'object' ? current : null;
+}
+
+function tabIdOf(tab) {
+  if (!tab || typeof tab !== 'object') return undefined;
+  const id = tab.tab_id ?? tab.tabId ?? tab.id;
+  const num = Number(id);
+  return Number.isFinite(num) ? num : undefined;
+}
+
+// Every tab the app is willing to drive that points at Qwen. The proxy never
+// opens or navigates anything itself: the user keeps their tab, we only read.
+export function qwenTabs() {
+  return listOpenTabs()
+    .filter((tab) => QWEN_TAB.test(String((tab && tab.url) || '')))
+    .map((tab) => ({ id: tabIdOf(tab), url: String(tab.url || '') }));
+}
+
+function readSession(tabId) {
   try {
-    const probe = evalJs(CHAT_PROBE, { timeoutMs: 20000 });
-    return probe && probe.ok ? probe : null;
+    const data = unwrap(evalJs(SESSION_PROBE, { tabId, timeoutMs: 20000 }));
+    if (!data) return null;
+    const token = String(data.token || '');
+    if (token.length <= 20) return null;
+    return { token, where: String(data.where || ''), url: String(data.url || ''), input: !!data.input, tabId };
   } catch {
     return null;
   }
 }
 
-// Brings an actual tab to the front before anything is driven. `navigate` on an
-// empty pool is what fails with NSURLErrorCancelled (-999): the app has no
-// WebView yet, so the load is cancelled before it starts.
-export async function initBrowser(forceVisible = false) {
+// Looks for a Qwen session across all open tabs, not just the active one.
+export function findQwenSession() {
+  for (const tab of qwenTabs()) {
+    const found = readSession(tab.id);
+    if (found) return found;
+  }
+  return null;
+}
+
+function shortUrl(url) {
+  return String(url || '').replace(/^https?:\/\//, '').slice(0, 60);
+}
+
+function announceIdle() {
+  logWarn('OpenMinis: вкладки chat.qwen.ai не видно — открой браузер в приложении и залогинься в Qwen');
+  logWarn('  1. в OpenMinis открой браузер и перейди на https://chat.qwen.ai');
+  logWarn('  2. войди в аккаунт (это твой обычный вход в Qwen)');
+  logWarn('  3. вернись в терминал — токен подхватится сам, перезапуск не нужен');
+}
+
+async function waitForTab(timeoutMs, label) {
+  const deadline = Date.now() + timeoutMs;
+  let reported = 0;
+  while (Date.now() < deadline) {
+    const session = findQwenSession();
+    if (session) {
+      logInfo('OpenMinis: нашёл вкладку Qwen (' + shortUrl(session.url) + '), токен в ' + (session.where || 'localStorage'));
+      return session;
+    }
+    const waited = Math.round((timeoutMs - Math.max(0, deadline - Date.now())) / 1000);
+    if (waited - reported >= 15) {
+      reported = waited;
+      logInfo('OpenMinis: ' + label + ' — жду открытую вкладку Qwen… ' + waited + ' с');
+    }
+    await sleep(2000);
+  }
+  return null;
+}
+
+// Startup: never navigates. If the user already has a Qwen tab we use it, and if
+// not we say so plainly and give them a window to open one.
+export async function initBrowser(options = {}) {
+  const announce = !options || options.announce !== false;
   const h = health();
   if (!h.ok) {
     logWarn('minis-browser-use недоступен: ' + (h.message || h.code));
@@ -132,80 +229,28 @@ export async function initBrowser(forceVisible = false) {
   const known = Array.isArray(h.tabs) ? h.tabs : [];
   logInfo('OpenMinis: вкладок ' + known.length + ', транспорт — WKWebView');
 
-  let probe = pageReady();
-  if (probe) {
-    logInfo('OpenMinis: страница чата готова (' + String(probe.url || '').slice(0, 60) + ')');
+  // Start listening immediately: a missing tab is a message, not a reason to
+  // block boot. The first request that needs the page reports it again.
+  const session = findQwenSession();
+  if (session) {
+    logInfo('OpenMinis: вкладка Qwen готова (' + shortUrl(session.url) + ')');
     return true;
   }
 
-  if (forceVisible || !known.length) {
-    logInfo('OpenMinis: открываю вкладку на переднем плане — ' + CHAT_PAGE_URL);
-  } else {
-    logInfo('OpenMinis: открываю ' + CHAT_PAGE_URL);
-  }
-  try {
-    const opened = openVisibleTab(CHAT_PAGE_URL);
-    if (opened && opened.opened) logInfo('OpenMinis: вкладка создана, вкладок сейчас ' + listOpenTabs().length);
-  } catch (error) {
-    logWarn('OpenMinis: не удалось открыть вкладку: ' + ((error && error.message) || error));
-  }
-
-  const deadline = Date.now() + Math.min(PAGE_TIMEOUT, 60000);
-  let reopened = false;
-  while (Date.now() < deadline) {
-    await sleep(700);
-    probe = pageReady();
-    if (probe) {
-      logInfo('OpenMinis: страница чата готова (' + String(probe.url || '').slice(0, 60) + ')');
-      return true;
-    }
-    if (!reopened && Date.now() > deadline - 40000) {
-      reopened = true;
-      try { openVisibleTab(CHAT_PAGE_URL); } catch { /* still loading */ }
-    }
-  }
-
-  logWarn('OpenMinis: поле ввода не найдено — откройте вкладку браузера в приложении и войдите в Qwen');
+  if (announce) announceIdle();
   return true;
 }
 
-// Login helper: the user signs in in the visible tab, so the proxy waits for
-// the token instead of reading it once and giving up after two seconds.
-export async function waitForLogin(timeoutMs = 300000) {
-  const deadline = Date.now() + timeoutMs;
-  let lastReport = 0;
-  let failures = 0;
-  let reopened = false;
-
-  while (Date.now() < deadline) {
-    let token = '';
-    try {
-      const value = evalJs(TOKEN_PROBE, { timeoutMs: 20000 });
-      token = typeof value === 'string' ? value.trim() : '';
-      failures = 0;
-    } catch (error) {
-      failures += 1;
-      if (!reopened && failures >= 2) {
-        reopened = true;
-        logWarn('OpenMinis: вкладка не отвечает (' + ((error && error.message) || error).toString().slice(0, 80) + '), переоткрываю');
-        try { openVisibleTab(CHAT_PAGE_URL); } catch { /* the app owns the retry */ }
-      }
-    }
-
-    if (token.length > 20) {
-      logInfo('OpenMinis: вход выполнен, токен получен');
-      return token;
-    }
-
-    const waited = Math.round((timeoutMs - (deadline - Date.now())) / 1000);
-    if (waited - lastReport >= 15) {
-      lastReport = waited;
-      logInfo('OpenMinis: жду вход в Qwen в открытой вкладке… ' + waited + ' с');
-    }
-    await sleep(3000);
+// Login: the user signs in in their own tab, so the console just waits and
+// reads whichever Qwen tab appears. Nothing is opened, reloaded or navigated.
+export async function waitForLogin(timeoutMs = 600000) {
+  announceIdle();
+  const session = await waitForTab(timeoutMs, 'вход в Qwen');
+  if (!session) {
+    logWarn('OpenMinis: токен не появился за ' + Math.round(timeoutMs / 1000) + ' с');
+    return null;
   }
-
-  return null;
+  return session.token;
 }
 
 export async function restartBrowserInHeadlessMode() {

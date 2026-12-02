@@ -14,9 +14,13 @@ cd Free-Qwen-Agent-iOS
 npm start
 ```
 
-Needs OpenMinis **1.14+**. `npm start` checks the app, opens `chat.qwen.ai` in a **tab on the
-foreground** — sign in there, the console picks the token up by itself (it waits up to 5 minutes,
-it does not read the token once and give up).
+Needs OpenMinis **1.14+**. The proxy never opens, reloads or navigates a tab — you keep yours.
+
+1. Open the browser inside OpenMinis and go to `https://chat.qwen.ai`, signed in.
+2. Run `npm run login` (or `npm start`). The console prints where to go and then waits up to
+   10 minutes, scanning **every** open tab for a Qwen session.
+3. It reads the token from `localStorage.token`, from any JWT-shaped value in local storage, or
+   from a `token` cookie — whichever the current Qwen build uses. Nothing to paste.
 
 ```
   Q W E N   A G E N T   P R O X Y
@@ -102,7 +106,7 @@ No API key is required — put anything in `Authorization`.
 | `MINIS_BROWSER_CLI` | `minis-browser-use` | path to the app CLI |
 | `MINIS_CALL_TIMEOUT` | `50000` | per-call bound in ms |
 | `MINIS_TAB_ID` | active tab | pin a tab |
-| `MINIS_CALL_TIMEOUT` | `50000` | kept per call, navigation retried on `-999` |
+| `MINIS_CALL_TIMEOUT` | `50000` | per-call bound |
 | `PAGE_POOL_SIZE` | `2` | chat tabs kept warm (memory) |
 | `BODY_LIMIT` | `8mb` | JSON body cap |
 | `LOG_TO_FILE` | off | write `logs/*.log` (slow on the sandbox FS) |

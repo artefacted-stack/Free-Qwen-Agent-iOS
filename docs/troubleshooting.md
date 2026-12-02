@@ -62,15 +62,16 @@ carries the requested name, the answer comes from whatever the tab uses.
 **No conversation continuity.** Every OpenAI request opens a fresh chat on the Qwen side; a follow-up
 probe ("how many questions so far?") answers `1`.
 
-## `NSURLErrorDomain error -999` on login
+## Login waits and finds nothing
 
-`-999` is `NSURLErrorCancelled`: WKWebView dropped the load, usually because the tab pool was
-empty and the app had no WebView to navigate. Since 0.6.1 the proxy creates the tab first
-(`new_tab`, foreground) and retries navigation twice, so a cold app recovers on its own.
+The proxy does not touch tabs: it lists them and reads the session from any tab on `chat.qwen.ai`.
+If the console keeps printing «жду открытую вкладку Qwen…», nothing is wrong with the proxy — the
+app is not exposing that tab yet.
 
-If it still fails:
-
-1. Open the in-app browser manually, then rerun `npm run login`.
-2. Check `minis-browser-use list_tabs` — an empty list means the app is not exposing a tab yet.
-3. Login waits 5 minutes for the token; a wrong tab (not `chat.qwen.ai`) is reported as
-   `поле ввода не найдено`.
+1. Open the browser inside OpenMinis and load `https://chat.qwen.ai` (real load, not a tab on
+   `about:blank`).
+2. Check what the app reports: `minis-browser-use --json '{"action":"list_tabs"}'` — the URL has to
+   contain `chat.qwen.ai`, otherwise it is skipped on purpose.
+3. Check the session is there: `minis-browser-use --json '{"action":"execute_js","script":"return localStorage.getItem(\"token\");"}'`.
+4. `NSURLErrorDomain error -999` in the log means the app had no WebView to load into. The proxy
+   no longer navigates, so it cannot trigger that itself; if you see it, it came from the app side.
