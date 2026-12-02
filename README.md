@@ -139,7 +139,7 @@ build is tuned for that:
 | runtime packages | 247 (puppeteer, openai, axios, ali-oss, winston, morgan…) | **0** |
 | `node_modules` | 60 MB | **absent** |
 | install step | `npm install` (~20 s, 4.8 MB) | none |
-| boot to `GET /api/models` 200 | ~360 ms | ~295 ms (fast SSD; the gap widens on the phone) |
+| boot to `GET /api/models` 200 | 341–395 ms | 290–340 ms (desktop SSD; on the phone every removed package is an emulated-FS hit, not a cached read) |
 | SSE chunks | 16 chars, 20 ms apart | 64 chars, no artificial pause |
 | chat tabs | 3 | 2 |
 | logs | winston × 4 files always | stdout only unless `LOG_TO_FILE=1` |
