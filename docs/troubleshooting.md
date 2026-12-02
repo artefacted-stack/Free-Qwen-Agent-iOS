@@ -89,14 +89,14 @@ Two more app-side rules matter:
 
 ## Login waits and finds nothing
 
-The proxy does not touch tabs: it lists them and reads the session from any tab on `chat.qwen.ai`.
-If the console keeps printing «жду открытую вкладку Qwen…», nothing is wrong with the proxy — the
-app is not exposing that tab yet.
+By default the proxy opens the tab itself (`new_tab` with the URL). If the console keeps printing
+«жду вход в Qwen…», the tab exists but no session appeared in it, or the app refused to open it.
 
-1. Open the browser inside OpenMinis and load `https://chat.qwen.ai` (real load, not a tab on
-   `about:blank`).
+1. Look at the log: `MINIS_DEBUG=1 npm run login` prints the raw `new_tab` / `list_tabs` replies.
+   `Maximum of N tabs reached` means the app is at its tab limit — close a tab and retry.
 2. Check what the app reports: `minis-browser-use --json '{"action":"list_tabs"}'` — the URL has to
-   contain `chat.qwen.ai`, otherwise it is skipped on purpose.
+   contain `chat.qwen.ai`, otherwise it is skipped on purpose. With `MINIS_AUTO_TAB=0` you have to
+   open that tab yourself.
 3. Check the session is there: `minis-browser-use --json '{"action":"execute_js","script":"return localStorage.getItem(\"token\");"}'`.
 4. `NSURLErrorDomain error -999` in the log means the app had no WebView to load into. The proxy
    no longer navigates, so it cannot trigger that itself; if you see it, it came from the app side.

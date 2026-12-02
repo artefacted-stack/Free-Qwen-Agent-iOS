@@ -14,13 +14,16 @@ cd Free-Qwen-Agent-iOS
 npm start
 ```
 
-Needs OpenMinis **1.14+**. The proxy never opens, reloads or navigates a tab — you keep yours.
+Needs OpenMinis **1.14+**. The proxy opens **one** tab for you and reads the session from it:
 
-1. Open the browser inside OpenMinis and go to `https://chat.qwen.ai`, signed in.
-2. Run `npm run login` (or `npm start`). The console prints where to go and then waits up to
-   10 minutes, scanning **every** open tab for a Qwen session.
-3. It reads the token from `localStorage.token`, from any JWT-shaped value in local storage, or
-   from a `token` cookie — whichever the current Qwen build uses. Nothing to paste.
+1. `npm run login` (or `npm start`) — the proxy creates a foreground tab on `https://chat.qwen.ai`
+   (`MINIS_AUTO_TAB=0` to keep it hands-off and use your own tab instead).
+2. Sign in there like in any browser. The console waits up to 10 minutes.
+3. The token is taken from `localStorage.token`, from any JWT-shaped value in local storage, or from
+   a `token` cookie — whichever the current Qwen build uses. Nothing to paste, nothing to restart.
+
+It only ever creates that one tab: no reloads, no navigation of tabs it did not open, and if the app
+reclaims the tab it is re-opened at most once every 30 s.
 
 ```
   Q W E N   A G E N T   P R O X Y
@@ -115,7 +118,8 @@ No API key is required — put anything in `Authorization`.
 | `MINIS_CALL_TIMEOUT` | `50000` | per-call bound in ms |
 | `MINIS_TAB_ID` | active tab | pin a tab |
 | `MINIS_CALL_TIMEOUT` | `50000` | per-call bound |
-| `MINIS_DEBUG` | — | dump raw `list_tabs` / CLI errors to stderr |
+| `MINIS_DEBUG` | — | dump raw `list_tabs` / `new_tab` / CLI errors to stderr |
+| `MINIS_AUTO_TAB` | `1` | open the Qwen tab automatically; `0` = use the user's tab only |
 | `PAGE_POOL_SIZE` | `2` | chat tabs kept warm (memory) |
 | `BODY_LIMIT` | `8mb` | JSON body cap |
 | `LOG_TO_FILE` | off | write `logs/*.log` (slow on the sandbox FS) |

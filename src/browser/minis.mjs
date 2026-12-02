@@ -201,22 +201,24 @@ export function tabs() {
   }
 }
 
-// Open a tab the user can actually see. `new_tab` is what brings the in-app
-// browser to the front, so this is the foreground path: `navigate` on an empty
-// pool is the one that dies with -999.
-export function openVisibleTab(url) {
+// Opens a real, visible tab with the URL already loading (`new_tab --url`).
+// The app answers "Opened new tab 3 at https://… Use tab_id: 3" and stamps
+// tab_id in data, so the id comes from either place and is pinned right away.
+export function openTab(url) {
   const target = String(url || 'https://chat.qwen.ai/');
-  const list = tabs();
-  if (list.length) {
-    try {
-      navigate(target);
-      return { opened: false, reused: true, tabs: list.length, url: target };
-    } catch (error) {
-      if (!isCancelled(error)) throw error;
-    }
+  const data = newTab(target);
+  const text = String((data && data.text) || '');
+  const stamped = data && (data.tab_id ?? data.tabId);
+  let id = Number.isFinite(Number(stamped)) ? Number(stamped) : null;
+  if (id == null) {
+    const match = /Opened new tab\s+(\d+)/i.exec(text) || /tab_id:\s*(\d+)/i.exec(text);
+    if (match) id = Number(match[1]);
   }
-  newTab(target);
-  return { opened: true, reused: false, tabs: tabs().length, url: target };
+  if (id != null) setPreferredTab(id);
+  if (process.env.MINIS_DEBUG === '1') {
+    process.stderr.write('MINIS new_tab raw: ' + JSON.stringify(text) + String.fromCharCode(10));
+  }
+  return { id, text };
 }
 
 export function pageInfo() {

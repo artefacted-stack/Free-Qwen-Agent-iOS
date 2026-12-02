@@ -22,9 +22,9 @@ export async function addAccountInteractive() {
     logInfo('======================================================');
     logInfo('Добавление нового аккаунта Qwen');
     logInfo(formatForgetMeAiWatermark());
-    logInfo('Открой в OpenMinis браузер, перейди на https://chat.qwen.ai и войди в аккаунт.');
-    logInfo('Вкладку прокси не открывает и не перезагружает — он только читает токен из твоей вкладки.');
-    logInfo('Как войдёшь, вернись в терминал: жду до 10 минут, токен подхватится сам.');
+    logInfo('Сейчас открою вкладку https://chat.qwen.ai в браузере OpenMinis.');
+    logInfo('Войди в ней в свой аккаунт — токен заберу сам, ничего копировать не надо.');
+    logInfo('Жду до 10 минут, консоль можно не трогать.');
     logInfo('======================================================');
 
     const ok = await initBrowser({ announce: false });
@@ -41,7 +41,7 @@ export async function addAccountInteractive() {
     }
 
     if (!token) {
-        logError('Токен не появился за 10 минут. Открой chat.qwen.ai в браузере OpenMinis, войди и повтори: npm run login');
+        logError('Токен не появился за 10 минут. Проверь вкладку chat.qwen.ai в OpenMinis и повтори: npm run login');
         await shutdownBrowser();
         return null;
     }
@@ -95,7 +95,7 @@ export async function reloginAccountInteractive() {
 
     logInfo(`Повторная авторизация для ${account.id}`);
     logInfo(formatForgetMeAiWatermark());
-    logInfo('Открой chat.qwen.ai в браузере OpenMinis и войди — жду до 10 минут, вкладку не трогаю.');
+    logInfo('Открою вкладку chat.qwen.ai — войди в ней, жду до 10 минут.');
     const ok = await initBrowser({ announce: false });
     if (!ok) { logError('Не удалось запустить браузер.'); return; }
 

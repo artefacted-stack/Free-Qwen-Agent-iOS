@@ -3,7 +3,7 @@
 // already logged into, which is why risk control never fires.
 import { logInfo, logWarn } from '../logger/index.js';
 import { CHAT_PAGE_URL } from '../config.js';
-import { MinisError, action, evalJs, health, listTabs, preferredTab, setPreferredTab, tabs as listOpenTabs } from './minis.mjs';
+import { MinisError, action, evalJs, health, listTabs, openTab, preferredTab, setPreferredTab, tabs as listOpenTabs } from './minis.mjs';
 
 export let isAuthenticated = false;
 let contextInstance = null;
@@ -212,8 +212,36 @@ export function findQwenSession() {
   return null;
 }
 
+// Opens (or reuses) a Qwen tab. This is the one place the proxy is allowed to
+// create a tab: the user asked it to, and `new_tab` with a URL is the call that
+// actually loads the page in the foreground (`navigate` on an empty pool is what
+// dies with NSURLErrorCancelled).
+export function ensureQwenTab(url = CHAT_PAGE_URL) {
+  const open = listOpenTabs();
+  const existing = open.filter((tab) => QWEN_TAB.test(String((tab && tab.url) || '')));
+  if (existing.length) {
+    const pick = existing.find((tab) => tab.active) || existing[0];
+    setPreferredTab(pick.id);
+    return { tab: pick, created: false, text: '' };
+  }
+
+  const opened = openTab(url);
+  const after = listOpenTabs();
+  const fresh = (opened.id != null ? after.find((tab) => tab.id === opened.id) : null)
+    || after.find((tab) => QWEN_TAB.test(String((tab && tab.url) || '')))
+    || after[after.length - 1]
+    || null;
+  if (fresh) setPreferredTab(fresh.id);
+  logInfo('OpenMinis: открыл вкладку ' + shortUrl(url) + (fresh ? ' (tab ' + fresh.id + ')' : ''));
+  return { tab: fresh, created: true, text: opened.text };
+}
+
 function shortUrl(url) {
   return String(url || '').replace(/^https?:\/\//, '').slice(0, 60);
+}
+
+function autoTab() {
+  return String(process.env.MINIS_AUTO_TAB || '1') !== '0';
 }
 
 function announceIdle() {
@@ -265,27 +293,75 @@ export async function initBrowser(options = {}) {
   logInfo('OpenMinis: вкладок ' + known.length + ' (Qwen: ' + qwenCount + '), транспорт — WKWebView');
 
   // Start listening immediately: a missing tab is a message, not a reason to
-  // block boot. The first request that needs the page reports it again.
+  // block boot. When allowed, the proxy opens the tab itself so the user only
+  // has to sign in.
   const session = findQwenSession();
   if (session) {
     logInfo('OpenMinis: вкладка Qwen готова (' + shortUrl(session.url) + ')');
     return true;
   }
 
-  if (announce) announceIdle();
+  if (autoTab()) {
+    try {
+      ensureQwenTab();
+      logInfo('OpenMinis: войди в Qwen в этой вкладке — токен подхватится сам');
+    } catch (error) {
+      logWarn('OpenMinis: не удалось открыть вкладку: ' + ((error && error.message) || error));
+      if (announce) announceIdle();
+    }
+  } else if (announce) {
+    announceIdle();
+  }
   return true;
 }
 
-// Login: the user signs in in their own tab, so the console just waits and
-// reads whichever Qwen tab appears. Nothing is opened, reloaded or navigated.
+// Login: open a Qwen tab once, let the user sign in, then read the session from
+// that tab. If the tab disappears (app reclaimed it) it is opened again, but at
+// most once every 30s so a failing app cannot spawn tabs in a loop.
 export async function waitForLogin(timeoutMs = 600000) {
-  announceIdle();
-  const session = await waitForTab(timeoutMs, 'вход в Qwen');
-  if (!session) {
-    logWarn('OpenMinis: токен не появился за ' + Math.round(timeoutMs / 1000) + ' с');
-    return null;
+  const deadline = Date.now() + timeoutMs;
+  let lastReport = 0;
+  let nextOpenAt = 0;
+  let opened = false;
+  let refused = false;
+
+  while (Date.now() < deadline) {
+    const session = findQwenSession();
+    if (session) {
+      logInfo('OpenMinis: токен получен (' + (session.where || 'localStorage') + ')');
+      return session.token;
+    }
+
+    const hasQwenTab = listOpenTabs().some((tab) => QWEN_TAB.test(String((tab && tab.url) || '')));
+    if (!hasQwenTab && autoTab() && !refused && Date.now() >= nextOpenAt) {
+      nextOpenAt = Date.now() + 30000;
+      try {
+        ensureQwenTab();
+        if (!opened) {
+          opened = true;
+          logInfo('OpenMinis: открой эту вкладку на телефоне и войди в Qwen — жду до ' + Math.round(timeoutMs / 60000) + ' мин');
+        }
+      } catch (error) {
+        const message = String((error && error.message) || error);
+        logWarn('OpenMinis: вкладку открыть не вышло: ' + message);
+        if (/tab limit|Maximum of|quota/i.test(message)) {
+          refused = true;
+          logWarn('OpenMinis: лимит вкладок в приложении — закрой лишнюю вкладку и перезапусти login');
+        }
+      }
+    }
+
+    const waited = Math.round((timeoutMs - Math.max(0, deadline - Date.now())) / 1000);
+    if (waited - lastReport >= 15) {
+      lastReport = waited;
+      logInfo('OpenMinis: жду вход в Qwen… ' + waited + ' с');
+    }
+    await sleep(2000);
   }
-  return session.token;
+
+  if (!opened && !findQwenSession()) announceIdle();
+  logWarn('OpenMinis: токен не появился за ' + Math.round(timeoutMs / 1000) + ' с');
+  return null;
 }
 
 export async function restartBrowserInHeadlessMode() {

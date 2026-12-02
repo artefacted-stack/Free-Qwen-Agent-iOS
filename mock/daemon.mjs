@@ -211,10 +211,17 @@ const server = http.createServer((req, res) => {
       }
       if (action === 'new_tab') {
         pool.tabOpen = true;
-        env.window.location.href = String(input.url || 'about:blank');
+        const url = String(input.url || 'about:blank');
+        env.window.location.href = url;
         scenario.startedAt = 0;
         rebuild();
-        return reply({ ok: true, text: 'tab 0', page_url: env.window.location.href });
+        // Same wording the app uses, so parsers cannot silently drift.
+        return reply({
+          ok: true,
+          text: 'Opened new tab 0 at ' + url + '. You now have 1 tab(s). Use tab_id: 0 to target this tab.',
+          tab_id: 0,
+          page_url: url
+        });
       }
       if (action === 'close_tab') {
         return reply({ ok: true, text: 'closed' });

@@ -1,5 +1,6 @@
-// Login against a real (mock) app: the proxy must NOT open or navigate a tab.
-// It only looks for Qwen tabs and reads the session from whichever one has it.
+// Login against a real (mock) app: the proxy opens one Qwen tab itself, waits
+// for the user to sign in, and reads the session from that tab. MINIS_AUTO_TAB=0
+// keeps it completely hands-off.
 
 import { startMock } from './mockenv.mjs';
 
@@ -19,9 +20,10 @@ const minis = await import('../src/browser/minis.mjs?t=' + Date.now() + 'b');
 try {
     check('cold_start_no_tabs', minis.tabs().length === 0, 'tabs=' + minis.tabs().length);
     check('no_qwen_session_when_empty', browser.findQwenSession() === null);
-    check('no_qwen_tabs_when_empty', browser.qwenTabs().length === 0);
+    check('qwen_tabs_when_empty', browser.qwenTabs().length === 0);
 
-    // initBrowser must not create anything and must not throw.
+    // Hands-off mode: nothing is created, boot does not throw.
+    process.env.MINIS_AUTO_TAB = '0';
     let threw = null;
     try {
         const ok = await browser.initBrowser();
@@ -30,31 +32,35 @@ try {
         threw = error;
     }
     check('initBrowser_does_not_throw', threw === null, threw ? String(threw.message).slice(0, 60) : '');
-    check('initBrowser_opens_no_tab', minis.tabs().length === 0, 'tabs=' + minis.tabs().length);
+    check('auto_tab_off_creates_nothing', minis.tabs().length === 0, 'tabs=' + minis.tabs().length);
 
-    // A tab on the wrong site must be ignored, not driven.
+    const idle = await browser.waitForLogin(2500);
+    check('auto_tab_off_times_out', idle === null, 'got=' + String(idle).slice(0, 12));
+    check('auto_tab_off_still_no_tabs', minis.tabs().length === 0, 'tabs=' + minis.tabs().length);
+
+    // Default mode: the proxy opens the tab, then finds the session in it.
+    process.env.MINIS_AUTO_TAB = '1';
+    const token = await browser.waitForLogin(15000);
+    check('waitForLogin_returns_token', token === TOKEN, 'len=' + String(token || '').length);
+
+    const opened = minis.tabs();
+    check('tab_opened_by_proxy', opened.length === 1, 'tabs=' + opened.length);
+    check('opened_tab_is_qwen', /chat\.qwen\.ai/.test(String(opened[0] && opened[0].url)), String(opened[0] && opened[0].url));
+
+    const session = browser.findQwenSession();
+    check('session_pinned_after_login', !!(session && session.token === TOKEN), session ? 'where=' + session.where : 'none');
+
+    // A tab on another site is ignored rather than driven.
     minis.newTab('https://example.com/');
-    check('non_qwen_tab_ignored', browser.findQwenSession() === null, 'tabs=' + minis.tabs().length);
+    check('non_qwen_tab_ignored', browser.qwenTabs().length === 0, JSON.stringify(browser.qwenTabs()));
 
-    // The user opens Qwen themselves; the proxy picks the session up from it.
-    minis.newTab('https://chat.qwen.ai/');
-    const qwen = browser.qwenTabs();
-    check('qwen_tab_found', qwen.length === 1, JSON.stringify(qwen).slice(0, 60));
+    // The reply shape the app uses for new_tab is parsed, not guessed.
+    const openedAgain = minis.openTab('https://chat.qwen.ai/');
+    check('open_tab_reply_parsed', openedAgain.id === 0, 'id=' + openedAgain.id);
+
     check('tabs_parsed_from_text', minis.parseTabs('Open tabs:' + NL + '  Tab 2: Qwen \u2014 https://chat.qwen.ai/c/1 *')[0].id === 2);
     check('tabs_parse_empty_reply', minis.parseTabs('No tabs open.').length === 0);
     check('tabs_parse_agent_tag', minis.parseTabs('  Tab 1: x \u2014 https://example.com/ [agent deadbeef]')[0].url === 'https://example.com/');
-
-    const session = browser.findQwenSession();
-    check('session_found_in_tab', !!(session && session.token), session ? 'where=' + session.where : 'none');
-    check('session_token_matches', !!session && session.token === TOKEN, 'len=' + String(session && session.token).length);
-
-    const token = await browser.waitForLogin(8000);
-    check('waitForLogin_returns_token', token === TOKEN, 'len=' + String(token || '').length);
-
-    // Losing the session must time out instead of hanging forever.
-    minis.evalJs('localStorage.removeItem("token"); return "cleared";', { timeoutMs: 10000 });
-    const missing = await browser.waitForLogin(3000);
-    check('waitForLogin_times_out', missing === null, 'got=' + String(missing).slice(0, 20));
 } finally {
     mock.stop();
 }

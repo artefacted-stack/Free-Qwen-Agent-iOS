@@ -156,7 +156,7 @@ const runScript = (flag) => new Promise((resolve) => {
 });
 
 const runLogin = () => new Promise((resolve) => {
-  process.stdout.write(c.gray('  открой браузер в OpenMinis, войди на chat.qwen.ai и вернись сюда — токен возьму из твоей вкладки' + NL + NL));
+  process.stdout.write(c.gray('  открою вкладку chat.qwen.ai — войди в неё, токен заберу сам' + NL + NL));
   const child = spawn(process.execPath, [path.join(ROOT, 'scripts', 'auth.js'), '--add'], { cwd: ROOT, stdio: 'inherit' });
   child.on('exit', (code) => resolve(code === 0));
 });
