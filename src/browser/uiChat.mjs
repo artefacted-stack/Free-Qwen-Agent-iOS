@@ -114,6 +114,7 @@ return JSON.stringify({ok: true, hooked: true, url: location.href});
 
 const SCRIPT_SUBMIT = `
 const S = window.__FQ;
+if (!S) return JSON.stringify({ err: 'NO_STATE' });
 S.mark();
 S.armed = true; S.hits = 0; S.raw = ''; S.done = false; S.status = 0;
 S.origKeys = ''; S.origLen = 0; S.err = ''; S.replace = __a.replace || null;
@@ -299,12 +300,21 @@ function parseSse(raw) {
 
 // ── transport ────────────────────────────────────────────────────────────────
 
+async function submitOnce(page, prompt, cfg) {
+  return page.evalJson(withArgs(SCRIPT_SUBMIT, {
+    prompt, replace: cfg.replace, sendTries: cfg.sendTries
+  }), { timeoutMs: 25000 });
+}
+
 async function runRequest(rawPage, prompt, cfg) {
   const page = bindPage(rawPage);
   const t0 = Date.now();
-  const submitted = page.evalJson(withArgs(SCRIPT_SUBMIT, {
-    prompt, replace: cfg.replace, sendTries: cfg.sendTries
-  }), { timeoutMs: 25000 });
+  let submitted = await submitOnce(page, prompt, cfg);
+  if (submitted && submitted.err === 'NO_STATE') {
+    installed.delete(page);
+    await ensureInstalled(page);
+    submitted = await submitOnce(page, prompt, cfg);
+  }
   if (!submitted || submitted.err) return { err: (submitted && submitted.err) || 'SUBMIT_FAILED', ms: Date.now() - t0 };
 
   const waitArgs = {

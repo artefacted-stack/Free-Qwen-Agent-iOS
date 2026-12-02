@@ -81,6 +81,30 @@ if (up) {
   check('stream_answer_exact', joined === ANSWER, 'len=' + joined.length);
 }
 
+// tool calling through the native path: fresh mock in native_tools mode
+const toolsMock = await startMock({ MOCK_MODE: 'native_tools', MOCK_ANSWER: 'ignored', MOCK_CHUNK_MS: '20' });
+if (up) {
+  const toolRes = await fetch('http://127.0.0.1:' + port + '/api/chat/completions', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'qwen3.7-plus',
+      tools: [{ type: 'function', function: { name: 'get_weather', description: 'weather', parameters: { type: 'object', properties: { city: { type: 'string' } } } } }],
+      messages: [{ role: 'user', content: 'погода в Берлине?' }]
+    })
+  });
+  const body = await toolRes.json();
+  const choice = (body.choices && body.choices[0]) || {};
+  const msg = choice.message || {};
+  const calls = msg.tool_calls || [];
+  check('tool_http_200', toolRes.status === 200, 'status=' + toolRes.status);
+  check('tool_calls_present', calls.length === 1, 'calls=' + calls.length);
+  check('tool_name_ok', calls[0] && calls[0].function && calls[0].function.name === 'get_weather');
+  check('tool_args_ok', calls[0] && calls[0].function && calls[0].function.arguments === '{"city":"Berlin"}');
+  check('tool_content_null', msg.content === null, 'content=' + JSON.stringify(String(msg.content).slice(0, 40)));
+  check('tool_finish_reason', choice.finish_reason === 'tool_calls', 'finish=' + choice.finish_reason);
+}
+toolsMock.stop();
 mock.stop();
 w(fails ? 'FAILURES=' + fails : 'DONE');
 process.exit(fails ? 1 : 0);
