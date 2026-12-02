@@ -135,6 +135,20 @@ const minisLabel = minis.ok
   ? cliLabel + ' · ' + tabCount + ' tab(s)' + (tabCount ? ', Qwen: ' + qwenCount : '')
   : 'unavailable (' + (minis.code || 'error') + ')';
 
+// The preflight snapshot is taken before login, so the ready panel asks again —
+// otherwise it says '0 tab(s)' while two tabs are open.
+const tabsLabelNow = () => {
+  try {
+    const now = health();
+    if (!now.ok) return 'unavailable (' + (now.code || 'error') + ')';
+    const list = Array.isArray(now.tabs) ? now.tabs : [];
+    const qwen = list.filter((tab) => /qwen\.ai/i.test(String((tab && tab.url) || ''))).length;
+    return cliLabel + ' · ' + list.length + ' tab(s)' + (list.length ? ', Qwen: ' + qwen : '');
+  } catch {
+    return cliLabel;
+  }
+};
+
 process.stdout.write(box([
   kv('bind', host + ':' + port),
   kv('transport', TRANSPORT, c.green),
@@ -307,7 +321,7 @@ const waitListening = async (ms) => {
     c.gray('    model     ') + 'qwen3.7-max   (GET /api/models — полный список)',
     lanBase ? c.gray('    с других устройств  ') + lanBase : ' ',
     ' ',
-    c.gray('  browser   ') + minisLabel,
+    c.gray('  browser   ') + tabsLabelNow(),
     c.gray('  logs      ') + 'stdout, telemetry lines UISTAT / NATIVE',
     c.gray('  stop      ') + 'Ctrl+C',
     c.gray('  docs      ') + 'README.md · docs/openminis.md · docs/troubleshooting.md',

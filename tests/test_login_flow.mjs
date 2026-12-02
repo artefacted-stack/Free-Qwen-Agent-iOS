@@ -51,6 +51,19 @@ try {
     check('page_state_read', !!(state && /chat\.qwen\.ai/.test(state.url)), state ? state.url : 'none');
     check('page_state_sees_chat_input', !!(state && state.input), state ? 'input=' + state.input : 'none');
 
+    // Exactly one tab: a second one would mean a second WebView and a second session.
+    check('login_creates_single_tab', minis.tabs().length === 1, 'tabs=' + minis.tabs().length);
+
+    // The app releases tabs when the process that used them exits. The next call
+    // must re-open the single tab instead of failing the request.
+    minis.action('close_tab', {});
+    check('tabs_released', minis.tabs().length === 0, 'tabs=' + minis.tabs().length);
+    const context = browser.getBrowserContext();
+    const page = await context.newPage();
+    const href = await page.evaluate(() => String(location.href));
+    check('page_self_heals_after_release', String(href).includes('qwen.ai'), 'href=' + String(href).slice(0, 40));
+    check('self_heal_creates_single_tab', minis.tabs().length === 1, 'tabs=' + minis.tabs().length);
+
     const session = browser.findQwenSession();
     check('session_pinned_after_login', !!(session && session.token === TOKEN), session ? 'where=' + session.where : 'none');
 

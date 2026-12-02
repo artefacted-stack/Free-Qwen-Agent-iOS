@@ -25,8 +25,10 @@ Needs OpenMinis **1.14+**. The proxy opens **one** tab for you and reads the ses
 3. The token is taken from `localStorage.token`, from any JWT-shaped value in local storage, or from
    a `token` cookie — whichever the current Qwen build uses. Nothing to paste, nothing to restart.
 
-It only ever creates that one tab: no reloads, no navigation of tabs it did not open, and if the app
-reclaims the tab it is re-opened at most once every 30 s.
+It only ever creates **one** tab, and it is idempotent: while that tab is alive it is reused, and if
+the app released it (tabs die when the process that used them exits) it is re-created at most once
+every 30 s — including lazily, in the middle of a chat request, so a request never fails just because
+the tab vanished. No reloads, no navigation of tabs the proxy did not open.
 
 ```
   Q W E N   A G E N T   P R O X Y

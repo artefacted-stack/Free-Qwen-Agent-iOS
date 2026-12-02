@@ -10,6 +10,11 @@ const CLI = process.env.MINIS_BROWSER_CLI || 'minis-browser-use';
 let preferredTabId = null;
 
 export function setPreferredTab(id) {
+  // Number(null) is 0 — resetting the pin must not silently pin tab 0.
+  if (id === null || id === undefined || id === '') {
+    preferredTabId = null;
+    return;
+  }
   const value = Number(id);
   preferredTabId = Number.isFinite(value) ? value : null;
 }

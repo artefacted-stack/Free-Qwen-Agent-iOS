@@ -9,6 +9,12 @@ import { MinisError, action, evalJs, health, listTabs, openTab, preferredTab, se
 export let isAuthenticated = false;
 let contextInstance = null;
 
+// The one tab the proxy is allowed to create. The app releases tabs when the
+// process that used them exits, so a later process has to recognise — and if
+// needed re-open — exactly this tab instead of piling up new ones.
+let ownTabId = null;
+let ownTabUrl = CHAT_PAGE_URL;
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function toJsonLiteral(value) {
@@ -32,18 +38,59 @@ function buildEvalScript(fn, arg) {
   ].join(String.fromCharCode(10));
 }
 
-// Nothing is ever created here. If the app exposes no tab we fail with an
-// instruction instead of letting execute_js spin up a blank default tab.
+// Picks the tab every call lands on. When the app released the tabs of an
+// earlier process there is nothing left to drive, so with MINIS_AUTO_TAB on the
+// proxy re-opens its single tab instead of failing a chat request.
 function ensureDrivable() {
-  if (preferredTab() != null) return preferredTab();
-  const open = listOpenTabs();
-  const qwen = open.filter((tab) => QWEN_TAB.test(String((tab && tab.url) || '')));
-  const chosen = qwen[0] || open[0] || null;
-  if (!chosen) {
-    throw new MinisError('NO_TAB', 'в OpenMinis нет открытых вкладок — открой браузер в этом чате и зайди на chat.qwen.ai');
+  const pinned = preferredTab();
+  if (pinned != null) return pinned;
+
+  if (ownTabId != null) {
+    setPreferredTab(ownTabId);
+    return ownTabId;
   }
-  setPreferredTab(chosen.id);
-  return chosen.id;
+
+  const open = listOpenTabs();
+  const chosen = open.find((tab) => QWEN_TAB.test(String((tab && tab.url) || ''))) || open[0] || null;
+  if (chosen) {
+    setPreferredTab(chosen.id);
+    return chosen.id;
+  }
+
+  if (autoTab()) {
+    const created = ensureQwenTab();
+    if (created.tab && created.tab.id != null) return created.tab.id;
+  }
+
+  throw new MinisError('NO_TAB', 'в OpenMinis нет открытых вкладок — открой браузер в этом чате и зайди на chat.qwen.ai');
+}
+
+// The pinned id outlives the tab it points at: the app drops tabs when the
+// process that used them exits, and every later call then fails with -999. This
+// recognises that shape so the call can be retried on a fresh tab.
+function isStaleTabError(error) {
+  const message = String((error && error.message) || error);
+  return /-999|NSURLErrorCancelled|no tabs|no such tab|tab not found|stale|closed|replaced/i.test(message);
+}
+
+function forgetTab() {
+  setPreferredTab(null);
+  ownTabId = null;
+}
+
+// Runs a script in the pinned tab; if that tab is gone, pins a live one (opening
+// it when allowed) and retries once.
+function evaluateInTab(script) {
+  ensureDrivable();
+  try {
+    return evalJs(script, { timeoutMs: 30000 });
+  } catch (error) {
+    if (!isStaleTabError(error)) throw error;
+    logWarn('OpenMinis: вкладка пропала (' + String((error && error.message) || error).slice(0, 60) + '), беру/создаю заново');
+    forgetTab();
+    ensureDrivable();
+    return evalJs(script, { timeoutMs: 30000 });
+  }
 }
 
 function createMinisPage(meta) {
@@ -64,8 +111,7 @@ function createMinisPage(meta) {
       return null;
     },
     async evaluate(fn, arg) {
-      ensureDrivable();
-      return evalJs(buildEvalScript(fn, arg), { timeoutMs: 30000 });
+      return evaluateInTab(buildEvalScript(fn, arg));
     },
     // Kept for API compatibility: OpenMinis execute_js returns once, so a
     // "stream" is a single delivery. The chat transport does not use it.
@@ -190,6 +236,22 @@ export function qwenTabs() {
     .map((tab) => ({ id: tabIdOf(tab), url: String(tab.url || '') }));
 }
 
+function probeTab(tabId) {
+  try {
+    const data = unwrap(evalJs(SESSION_PROBE, { tabId, timeoutMs: 20000 }));
+    if (!data) return null;
+    return {
+      tabId,
+      url: String(data.url || ''),
+      where: String(data.where || ''),
+      token: cleanToken(data.token),
+      input: !!data.input
+    };
+  } catch {
+    return null;
+  }
+}
+
 function readSession(tabId) {
   try {
     const data = unwrap(evalJs(SESSION_PROBE, { tabId, timeoutMs: 20000 }));
@@ -205,51 +267,84 @@ function readSession(tabId) {
 // Looks for a Qwen session across all open tabs, not just the active one.
 // The current tab is probed first: that is one call and covers the common case
 // where the user is simply sitting on chat.qwen.ai.
-export function findQwenSession() {
-  if (!listOpenTabs().length) return null;
-  const current = readSession(undefined);
-  if (current && QWEN_TAB.test(current.url) && current.token) return current;
-
-  // Only look at tabs the app already lists: probing a tab that does not exist
-  // would make the app create one, which this proxy never does.
-
-  for (const tab of qwenTabs()) {
-    const found = readSession(tab.id);
-    if (found && found.token) {
-      setPreferredTab(found.tabId);
-      return Object.assign({}, found, { token: cleanToken(found.token) });
-    }
-  }
-  return null;
-}
-
-// Opens (or reuses) a Qwen tab. This is the one place the proxy is allowed to
-// create a tab: the user asked it to, and `new_tab` with a URL is the call that
-// actually loads the page in the foreground (`navigate` on an empty pool is what
-// dies with NSURLErrorCancelled).
+// Opens (or reuses) exactly one Qwen tab. The app releases tabs when the
+// process that used them exits, so this is idempotent: while the tab we made is
+// alive it is reused, and only a dead one is replaced.
 export function ensureQwenTab(url = CHAT_PAGE_URL) {
+  ownTabUrl = String(url || CHAT_PAGE_URL);
+
+  if (ownTabId != null) {
+    const mine = probeTab(ownTabId);
+    if (mine) {
+      setPreferredTab(ownTabId);
+      return { tab: { id: ownTabId, url: mine.url }, created: false, text: '' };
+    }
+    ownTabId = null;
+  }
+
   const open = listOpenTabs();
   const existing = open.filter((tab) => QWEN_TAB.test(String((tab && tab.url) || '')));
   if (existing.length) {
     const pick = existing.find((tab) => tab.active) || existing[0];
     setPreferredTab(pick.id);
+    ownTabId = Number(pick.id);
     return { tab: pick, created: false, text: '' };
   }
 
-  const opened = openTab(url);
+  const opened = openTab(ownTabUrl);
   const after = listOpenTabs();
   const fresh = (opened.id != null ? after.find((tab) => tab.id === opened.id) : null)
     || after.find((tab) => QWEN_TAB.test(String((tab && tab.url) || '')))
-    || after[after.length - 1]
     || null;
-  if (fresh) setPreferredTab(fresh.id);
-  logInfo('OpenMinis: открыл вкладку ' + shortUrl(url) + (fresh ? ' (tab ' + fresh.id + ')' : ''));
-  return { tab: fresh, created: true, text: opened.text };
+  const id = opened.id != null ? opened.id : (fresh ? fresh.id : null);
+  if (id != null) {
+    ownTabId = Number(id);
+    setPreferredTab(ownTabId);
+  }
+  logInfo('OpenMinis: создал вкладку ' + shortUrl(ownTabUrl) + (id != null ? ' (tab ' + id + ')' : ''));
+  return { tab: fresh || (id != null ? { id, url: ownTabUrl } : null), created: true, text: opened.text };
+}
+
+export function findQwenSession() {
+  const listed = listOpenTabs();
+  const tried = new Set();
+
+  const attempt = (id) => {
+    const key = String(id == null ? 'current' : id);
+    if (tried.has(key)) return null;
+    tried.add(key);
+    const probe = probeTab(id);
+    if (!probe) return null;
+    if (probe.token && QWEN_TAB.test(probe.url)) {
+      if (id != null) setPreferredTab(id);
+      return probe;
+    }
+    return null;
+  };
+
+  // Tabs we already know about first: the one we created, the pinned one, then
+  // any tab the app lists on Qwen, then whatever the app considers selected.
+  const own = attempt(preferredTab());
+  if (own) return own;
+  const mine = attempt(ownTabId);
+  if (mine) return mine;
+  for (const tab of listed) {
+    if (!QWEN_TAB.test(String((tab && tab.url) || ''))) continue;
+    const found = attempt(tab.id);
+    if (found) return found;
+  }
+  if (listed.length) {
+    const found = attempt(listed.find((tab) => tab.active) ? listed.find((tab) => tab.active).id : listed[0].id);
+    if (found) return found;
+  }
+  if (!listed.length && ownTabId == null && preferredTab() == null) return null;
+  const current = attempt(undefined);
+  return current || null;
 }
 
 // Read-only snapshot of the page in the preferred tab.
 export function pageState() {
-  if (!listOpenTabs().length) return null;
+  if (preferredTab() == null && ownTabId == null && !listOpenTabs().length) return null;
   try {
     const value = unwrap(evalJs(PAGE_STATE, { timeoutMs: 15000 }));
     if (!value || !value.url) return null;
@@ -359,11 +454,35 @@ function explainWhere() {
 export async function waitForLogin(timeoutMs = 600000) {
   const deadline = Date.now() + timeoutMs;
   let lastReport = 0;
-  let nextOpenAt = 0;
+  let lastUrl = '';
   let opened = false;
+  let nextOpenAt = 0;
   let refused = false;
 
-  let lastUrl = '';
+  // At most one tab, and only when there is nothing to read yet.
+  const openOnce = () => {
+    if (!autoTab() || refused || Date.now() < nextOpenAt) return;
+    nextOpenAt = Date.now() + 30000;
+    try {
+      const made = ensureQwenTab();
+      if (made.created && !opened) {
+        opened = true;
+        explainWhere();
+        logInfo('OpenMinis: жду до ' + Math.round(timeoutMs / 60000) + ' мин');
+      } else if (!opened) {
+        opened = true;
+      }
+    } catch (error) {
+      const message = String((error && error.message) || error);
+      logWarn('OpenMinis: вкладку открыть не вышло: ' + message);
+      if (/tab limit|Maximum of|quota/i.test(message)) {
+        refused = true;
+        logWarn('OpenMinis: лимит вкладок в приложении — закрой лишнюю вкладку и перезапусти login');
+      }
+    }
+  };
+
+  if (!findQwenSession()) openOnce();
 
   while (Date.now() < deadline) {
     const session = findQwenSession();
@@ -372,34 +491,16 @@ export async function waitForLogin(timeoutMs = 600000) {
       return cleanToken(session.token);
     }
 
-    // Say what the tab is doing: a login screen and a stalled load look the same
-    // from the outside, and the user is the one who has to act.
+    // The app drops tabs when the process that used them exits; re-open ours
+    // instead of waiting on a tab that no longer exists.
     const state = pageState();
+    if (!state) openOnce();
+
     if (state && state.url !== lastUrl) {
       lastUrl = state.url;
       if (state.signin || state.password) logWarn('OpenMinis: вкладка на странице входа Qwen — нужен логин (' + shortUrl(state.url) + ')');
       else if (state.input) logInfo('OpenMinis: страница чата загружена, жду токен (' + shortUrl(state.url) + ')');
       else logInfo('OpenMinis: вкладка грузится: ' + shortUrl(state.url) + ' [' + (state.ready || '?') + ']');
-    }
-
-    const hasQwenTab = listOpenTabs().some((tab) => QWEN_TAB.test(String((tab && tab.url) || '')));
-    if (!hasQwenTab && autoTab() && !refused && Date.now() >= nextOpenAt) {
-      nextOpenAt = Date.now() + 30000;
-      try {
-        ensureQwenTab();
-        if (!opened) {
-          opened = true;
-          explainWhere();
-          logInfo('OpenMinis: жду до ' + Math.round(timeoutMs / 60000) + ' мин');
-        }
-      } catch (error) {
-        const message = String((error && error.message) || error);
-        logWarn('OpenMinis: вкладку открыть не вышло: ' + message);
-        if (/tab limit|Maximum of|quota/i.test(message)) {
-          refused = true;
-          logWarn('OpenMinis: лимит вкладок в приложении — закрой лишнюю вкладку и перезапусти login');
-        }
-      }
     }
 
     const waited = Math.round((timeoutMs - Math.max(0, deadline - Date.now())) / 1000);

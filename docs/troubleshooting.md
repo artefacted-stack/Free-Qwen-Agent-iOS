@@ -108,6 +108,15 @@ OpenMinis: вкладка на странице входа Qwen — нужен �
 OpenMinis: токен получен (localStorage.token)
 ```
 
+## A chat request fails with `нет открытых вкладок`
+
+The app releases tabs when the process that used them exits, so a server started in a new process can
+find an empty pool. Since 0.7.4 the request itself heals that: the pinned tab is validated, and a
+stale one (`-999`, `no tabs`, `closed`) is replaced by a single fresh tab before the call is retried —
+the request does not fail.
+
+`MINIS_AUTO_TAB=0` turns the healing off; then a missing tab is an error by design.
+
 ## Login waits and finds nothing
 
 By default the proxy opens the tab itself (`new_tab` with the URL). If the console keeps printing

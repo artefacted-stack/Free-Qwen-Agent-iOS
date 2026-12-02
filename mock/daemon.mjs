@@ -21,7 +21,7 @@ const hangMs = Number(process.env.MOCK_HANG_MS || 0);
 // Device case: the app has no browser tab yet, so every action that needs a
 // WebView dies with NSURLErrorCancelled (-999) until a tab is created.
 const coldStart = /^(1|true|yes|on)$/i.test(String(process.env.MOCK_COLD_START || ''));
-const pool = { tabOpen: !coldStart };
+const pool = { tabOpen: !coldStart, opens: coldStart ? 0 : 1 };
 const CANCELLED = 'The operation couldn\u2019t be completed. (NSURLErrorDomain error -999.)';
 // [T-ios-browser-result-tab-id] The app stamps `  tab_id: N` onto the text of
 // every tab-contextual result. Reproduce it, or a parser that forgets to strip
@@ -212,13 +212,20 @@ const server = http.createServer((req, res) => {
         const blank = url === 'about:blank' || !url;
         const title = /qwen\.ai/.test(url) ? 'Qwen' : '(untitled)';
         const shown = blank ? '(blank)' : url;
-        return reply({ ok: true, text: 'Open tabs:' + NL + '  Tab 0: ' + title + ' \u2014 ' + shown + ' *' });
+        // Every new_tab is a real tab: reporting them all is what catches a
+        // login flow that opens a second one by mistake.
+        const lines = ['Open tabs:'];
+        for (let i = 0; i < Math.max(1, pool.opens); i++) {
+          lines.push('  Tab ' + i + ': ' + title + ' \u2014 ' + shown + (i === pool.opens - 1 ? ' *' : ''));
+        }
+        return reply({ ok: true, text: lines.join(NL) });
       }
       if (action === 'get_page_info') {
         return reply({ ok: true, text: 'url: ' + env.window.location.href + ' title: mock', page_url: env.window.location.href });
       }
       if (action === 'new_tab') {
         pool.tabOpen = true;
+        pool.opens += 1;
         const url = String(input.url || 'about:blank');
         env.window.location.href = url;
         scenario.startedAt = 0;
@@ -232,6 +239,11 @@ const server = http.createServer((req, res) => {
         });
       }
       if (action === 'close_tab') {
+        pool.tabOpen = false;
+        pool.opens = 0;
+        env.window.location.href = 'about:blank';
+        scenario.startedAt = 0;
+        rebuild();
         return reply({ ok: true, text: 'closed' });
       }
       return reply({ ok: true, text: 'noop:' + action });
