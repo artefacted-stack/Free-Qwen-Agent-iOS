@@ -87,6 +87,27 @@ Two more app-side rules matter:
 - `Tab 0 … *` marks the selected tab. The proxy pins that id (`tab_id`) for every later call, so a
   request cannot drift onto another tab.
 
+## The tab is created but you cannot see it
+
+`minis-browser-use` can create tabs, but it cannot open the app UI: the browser is `BrowserSheetView`,
+a SwiftUI sheet owned by the chat, and there is no action or `minis://` URL to present it. So the tab
+exists in the pool and stays invisible until **you** open the browser.
+
+- Tap the browser button in the chat where the terminal runs — the `chat.qwen.ai` tab is already
+  there, sign in.
+- Or ask the chat agent to `navigate` to `https://chat.qwen.ai`: the `browser_use` tool drives the
+  same pool, and the sheet shows up when the agent acts.
+- Each chat has its own pool. A shell without a chat (standalone terminal) has none — `list_tabs`
+  answers `No tabs open.` no matter what the app shows elsewhere. Run the proxy from a chat.
+
+The login loop reports what it sees, so silence is not ambiguous:
+
+```
+OpenMinis: вкладка грузится: chat.qwen.ai/ [interactive]
+OpenMinis: вкладка на странице входа Qwen — нужен логин (chat.qwen.ai/auth?action=signin)
+OpenMinis: токен получен (localStorage.token)
+```
+
 ## Login waits and finds nothing
 
 By default the proxy opens the tab itself (`new_tab` with the URL). If the console keeps printing

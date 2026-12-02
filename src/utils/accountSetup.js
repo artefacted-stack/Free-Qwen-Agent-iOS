@@ -22,9 +22,9 @@ export async function addAccountInteractive() {
     logInfo('======================================================');
     logInfo('Добавление нового аккаунта Qwen');
     logInfo(formatForgetMeAiWatermark());
-    logInfo('Сейчас открою вкладку https://chat.qwen.ai в браузере OpenMinis.');
-    logInfo('Войди в ней в свой аккаунт — токен заберу сам, ничего копировать не надо.');
-    logInfo('Жду до 10 минут, консоль можно не трогать.');
+    logInfo('Создаю вкладку https://chat.qwen.ai в браузере OpenMinis.');
+    logInfo('Из терминала браузер не показать — открой его кнопкой в этом чате, вкладка уже там.');
+    logInfo('Войди в Qwen. Токен заберу сам, жду до 10 минут, консоль можно не трогать.');
     logInfo('======================================================');
 
     const ok = await initBrowser({ announce: false });
@@ -95,7 +95,7 @@ export async function reloginAccountInteractive() {
 
     logInfo(`Повторная авторизация для ${account.id}`);
     logInfo(formatForgetMeAiWatermark());
-    logInfo('Открою вкладку chat.qwen.ai — войди в ней, жду до 10 минут.');
+    logInfo('Создам вкладку chat.qwen.ai. Браузер открой кнопкой в чате — вкладка уже там, войди и вернись.');
     const ok = await initBrowser({ announce: false });
     if (!ok) { logError('Не удалось запустить браузер.'); return; }
 

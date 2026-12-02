@@ -148,6 +148,16 @@ const SESSION_PROBE = [
 
 const QWEN_TAB = /^https?:\/\/([a-z0-9-]+\.)*qwen\.ai(?:[/:?#]|$)/i;
 
+// What the tab is actually showing. The app presents the browser as a SwiftUI
+// sheet inside the chat, so a tab created from the shell is invisible until the
+// user opens that sheet — saying "log in" without saying "where" is useless.
+const PAGE_STATE = [
+  'const area = document.querySelector("textarea");',
+  'const password = !!document.querySelector("input[type=password]");',
+  'const signin = /\\/auth|signin|login/i.test(String(location.pathname || "") + String(location.search || ""));',
+  'return JSON.stringify({ url: location.href, title: document.title, ready: document.readyState, input: !!area, password: password, signin: signin });'
+].join(String.fromCharCode(10));
+
 function unwrap(value) {
   let depth = 0;
   let current = value;
@@ -236,6 +246,25 @@ export function ensureQwenTab(url = CHAT_PAGE_URL) {
   return { tab: fresh, created: true, text: opened.text };
 }
 
+// Read-only snapshot of the page in the preferred tab.
+export function pageState() {
+  if (!listOpenTabs().length) return null;
+  try {
+    const value = unwrap(evalJs(PAGE_STATE, { timeoutMs: 15000 }));
+    if (!value || !value.url) return null;
+    return {
+      url: String(value.url),
+      title: String(value.title || ''),
+      ready: String(value.ready || ''),
+      input: !!value.input,
+      password: !!value.password,
+      signin: !!value.signin
+    };
+  } catch {
+    return null;
+  }
+}
+
 function shortUrl(url) {
   return String(url || '').replace(/^https?:\/\//, '').slice(0, 60);
 }
@@ -304,7 +333,7 @@ export async function initBrowser(options = {}) {
   if (autoTab()) {
     try {
       ensureQwenTab();
-      logInfo('OpenMinis: войди в Qwen в этой вкладке — токен подхватится сам');
+      if (announce) explainWhere();
     } catch (error) {
       logWarn('OpenMinis: не удалось открыть вкладку: ' + ((error && error.message) || error));
       if (announce) announceIdle();
@@ -313,6 +342,14 @@ export async function initBrowser(options = {}) {
     announceIdle();
   }
   return true;
+}
+
+// The app shows the browser as a sheet inside the chat; nothing in the shell can
+// raise it. So the only honest instruction is where the tab became visible.
+function explainWhere() {
+  logWarn('OpenMinis: вкладку chat.qwen.ai создал, но из терминала браузер не показать');
+  logWarn('  открой браузер кнопкой в этом чате — вкладка уже там, войди в Qwen');
+  logWarn('  токен заберу сам, как только вход появится (ничего перезапускать не нужно)');
 }
 
 // Login: open a Qwen tab once, let the user sign in, then read the session from
@@ -325,11 +362,23 @@ export async function waitForLogin(timeoutMs = 600000) {
   let opened = false;
   let refused = false;
 
+  let lastUrl = '';
+
   while (Date.now() < deadline) {
     const session = findQwenSession();
     if (session) {
       logInfo('OpenMinis: токен получен (' + (session.where || 'localStorage') + ')');
       return session.token;
+    }
+
+    // Say what the tab is doing: a login screen and a stalled load look the same
+    // from the outside, and the user is the one who has to act.
+    const state = pageState();
+    if (state && state.url !== lastUrl) {
+      lastUrl = state.url;
+      if (state.signin || state.password) logWarn('OpenMinis: вкладка на странице входа Qwen — нужен логин (' + shortUrl(state.url) + ')');
+      else if (state.input) logInfo('OpenMinis: страница чата загружена, жду токен (' + shortUrl(state.url) + ')');
+      else logInfo('OpenMinis: вкладка грузится: ' + shortUrl(state.url) + ' [' + (state.ready || '?') + ']');
     }
 
     const hasQwenTab = listOpenTabs().some((tab) => QWEN_TAB.test(String((tab && tab.url) || '')));
@@ -339,7 +388,8 @@ export async function waitForLogin(timeoutMs = 600000) {
         ensureQwenTab();
         if (!opened) {
           opened = true;
-          logInfo('OpenMinis: открой эту вкладку на телефоне и войди в Qwen — жду до ' + Math.round(timeoutMs / 60000) + ' мин');
+          explainWhere();
+          logInfo('OpenMinis: жду до ' + Math.round(timeoutMs / 60000) + ' мин');
         }
       } catch (error) {
         const message = String((error && error.message) || error);
@@ -361,6 +411,7 @@ export async function waitForLogin(timeoutMs = 600000) {
 
   if (!opened && !findQwenSession()) announceIdle();
   logWarn('OpenMinis: токен не появился за ' + Math.round(timeoutMs / 1000) + ' с');
+  logWarn('  открой браузер кнопкой в этом чате, зайди на chat.qwen.ai и повтори: npm run login');
   return null;
 }
 

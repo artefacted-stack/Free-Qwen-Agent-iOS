@@ -16,9 +16,12 @@ npm start
 
 Needs OpenMinis **1.14+**. The proxy opens **one** tab for you and reads the session from it:
 
-1. `npm run login` (or `npm start`) — the proxy creates a foreground tab on `https://chat.qwen.ai`
-   (`MINIS_AUTO_TAB=0` to keep it hands-off and use your own tab instead).
-2. Sign in there like in any browser. The console waits up to 10 minutes.
+1. `npm run login` (or `npm start`) — the proxy adds a tab with `https://chat.qwen.ai` to **this
+   chat's** tab pool (`MINIS_AUTO_TAB=0` to keep it hands-off and use your own tab instead).
+2. The shell cannot raise the app UI — `BrowserSheetView` is a SwiftUI sheet and no
+   `minis-browser-use` action or `minis://` link opens it. Open the browser with the button in this
+   chat: the tab is already there. Sign in, and the console (waiting up to 10 minutes) picks the
+   token up by itself.
 3. The token is taken from `localStorage.token`, from any JWT-shaped value in local storage, or from
    a `token` cookie — whichever the current Qwen build uses. Nothing to paste, nothing to restart.
 

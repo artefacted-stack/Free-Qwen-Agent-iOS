@@ -47,6 +47,10 @@ try {
     check('tab_opened_by_proxy', opened.length === 1, 'tabs=' + opened.length);
     check('opened_tab_is_qwen', /chat\.qwen\.ai/.test(String(opened[0] && opened[0].url)), String(opened[0] && opened[0].url));
 
+    const state = browser.pageState();
+    check('page_state_read', !!(state && /chat\.qwen\.ai/.test(state.url)), state ? state.url : 'none');
+    check('page_state_sees_chat_input', !!(state && state.input), state ? 'input=' + state.input : 'none');
+
     const session = browser.findQwenSession();
     check('session_pinned_after_login', !!(session && session.token === TOKEN), session ? 'where=' + session.where : 'none');
 
