@@ -146,11 +146,86 @@ if (!minis.ok) {
   ].join(NL));
 }
 
+const runScript = (flag) => new Promise((resolve) => {
+  const child = spawn(process.execPath, [path.join(ROOT, 'scripts', 'auth.js'), flag], { cwd: ROOT, stdio: 'inherit' });
+  child.on('exit', (code) => resolve(code === 0));
+});
+
 const runLogin = () => new Promise((resolve) => {
-  process.stdout.write(c.gray('  open the browser in OpenMinis, sign in at chat.qwen.ai, then come back — I read the token from your tab' + NL + NL));
+  process.stdout.write(c.gray('  открой браузер в OpenMinis, войди на chat.qwen.ai и вернись сюда — токен возьму из твоей вкладки' + NL + NL));
   const child = spawn(process.execPath, [path.join(ROOT, 'scripts', 'auth.js'), '--add'], { cwd: ROOT, stdio: 'inherit' });
   child.on('exit', (code) => resolve(code === 0));
 });
+
+const askChoice = (promptText) => new Promise((resolve) => {
+  process.stdout.write(promptText);
+  let buffer = '';
+  const stdin = process.stdin;
+  const onData = (chunk) => {
+    buffer += String(chunk);
+    if (buffer.indexOf(NL) >= 0) {
+      stdin.removeListener('data', onData);
+      stdin.pause();
+      resolve(buffer.split(NL)[0].trim());
+    }
+  };
+  stdin.resume();
+  stdin.setEncoding('utf8');
+  stdin.on('data', onData);
+});
+
+// Interactive menu: 0 is the default action, so `npm start` + Enter boots.
+const menu = async () => {
+  while (true) {
+    const now = readTokens();
+    const active = now.filter(isLive);
+    const lines = [
+      kv('прокси', '0 — старт прокси   (Enter = 0)', c.green),
+      kv('аккаунты', String(active.length) + ' активных / ' + now.length + ' всего', active.length ? c.green : c.yellow),
+      '',
+      c.gray('  1') + '  войти в Qwen (добавить аккаунт)',
+      c.gray('  2') + '  перелогинить аккаунт с истёкшим токеном',
+      c.gray('  3') + '  удалить аккаунт',
+      c.gray('  4') + '  список аккаунтов',
+      c.gray('  5') + '  выход'
+    ];
+    process.stdout.write(box(lines, 'меню') + NL + NL);
+
+    const answer = (await askChoice(c.bold('  выбор [0]: '))) || '0';
+    process.stdout.write(NL);
+
+    if (answer === '0') {
+      if (!active.length) {
+        process.stdout.write(c.yellow('  нет активного аккаунта — сначала вход' + NL + NL));
+        await runLogin();
+        continue;
+      }
+      return true;
+    }
+    if (answer === '1') await runScript('--add');
+    else if (answer === '2') await runScript('--relogin');
+    else if (answer === '3') await runScript('--remove');
+    else if (answer === '4') await runScript('--list');
+    else if (answer === '5') {
+      process.stdout.write(c.gray('  пока' + NL));
+      return false;
+    } else {
+      process.stdout.write(c.yellow('  нет такого пункта' + NL));
+    }
+    process.stdout.write(c.gray('  Enter — назад в меню…') + NL);
+    await askChoice('');
+  }
+};
+
+const lanList = () => {
+  const out = [];
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const entry of list || []) {
+      if (entry.family === 'IPv4' && !entry.internal) out.push(entry.address);
+    }
+  }
+  return out;
+};
 
 const portFree = () => new Promise((resolve) => {
   const srv = net.createServer();
@@ -175,14 +250,20 @@ const waitListening = async (ms) => {
 };
 
 (async () => {
-  if (wantLogin || !live.length) {
-    if (!process.stdin.isTTY) {
-      fail('no active Qwen account', 'run  npm run login  once in an interactive shell');
-    }
+  const interactive = process.stdin.isTTY && !process.env.NON_INTERACTIVE;
+
+  if (wantLogin) {
+    if (!process.stdin.isTTY) fail('login needs a terminal', 'run  npm run login  from an interactive shell');
     const ok = await runLogin();
     const after = readTokens().filter(isLive);
     if (!ok || !after.length) fail('login did not produce an active account', 'rerun:  npm run login');
     process.stdout.write(NL + c.green('  ✓ account ready: ' + after[0].id) + NL + NL);
+  } else if (interactive) {
+    const go = await menu();
+    if (!go || !readTokens().filter(isLive).length) process.exit(0);
+    process.stdout.write(NL);
+  } else if (!live.length) {
+    fail('no active Qwen account', 'run  npm run login  once in an interactive shell');
   }
 
   if (!(await portFree())) {
@@ -199,26 +280,33 @@ const waitListening = async (ms) => {
   const up = await waitListening(60000);
   if (!up) fail('the proxy did not start listening within 60s', 'see the log lines above');
 
-  const lan = [];
-  for (const list of Object.values(os.networkInterfaces())) {
-    for (const i of list || []) {
-      if (i.family === 'IPv4' && !i.internal) lan.push(i.address);
-    }
-  }
-  const primary = lan[0] || '127.0.0.1';
-  process.stdout.write(NL + box([
-    kv('local', 'http://127.0.0.1:' + port),
-    kv('lan', 'http://' + primary + ':' + port),
-    kv('openai base', 'http://' + primary + ':' + port + '/api/v1', c.green),
-    kv('models', 'GET /api/models'),
-    kv('chat', 'POST /api/chat/completions'),
-  ], 'ready') + NL + NL);
+  const local = 'http://127.0.0.1:' + port;
+  const base = local + '/api/v1';
+  const lan = lanList()[0] || '';
+  const lanBase = lan ? 'http://' + lan + ':' + port + '/api/v1' : '';
+
+  const ready = [
+    kv('BASE URL', base, c.green),
+    kv('api key', 'любой (Bearer anything)'),
+    kv('model', 'любой из списка ниже'),
+    kv('models', 'GET ' + base + '/models'),
+    kv('chat', 'POST ' + base + '/chat/completions'),
+    kv('dashboard', local + '/')
+  ];
+  if (lanBase) ready.splice(1, 0, kv('LAN', lanBase));
+
+  process.stdout.write(NL + box(ready, 'ready') + NL + NL);
   process.stdout.write([
-    c.gray('  client    ') + 'base_url = http://' + primary + ':' + port + '/api/v1   api_key = anything',
+    c.bold('  что вписать в клиент'),
+    c.gray('    base_url  ') + base,
+    c.gray('    api_key   ') + 'anything',
+    c.gray('    model     ') + 'qwen3.7-max   (GET /api/models — полный список)',
+    lanBase ? c.gray('    с других устройств  ') + lanBase : ' ',
+    ' ',
     c.gray('  browser   ') + minisLabel,
     c.gray('  logs      ') + 'stdout, telemetry lines UISTAT / NATIVE',
     c.gray('  stop      ') + 'Ctrl+C',
     c.gray('  docs      ') + 'README.md · docs/openminis.md · docs/troubleshooting.md',
     ''
-  ].join(NL));
+  ].join(NL) + NL);
 })().catch((e) => fail('unexpected: ' + ((e && e.message) || e)));

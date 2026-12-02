@@ -35,19 +35,27 @@ Needs OpenMinis **1.14+**. The proxy never opens, reloads or navigates a tab —
 └────────────────────────────────────────────────────────────────────────────┘
 
 ┌─ ready ────────────────────────────────────────────────────────────────────┐
-│ local        http://127.0.0.1:3264                                         │
-│ lan          http://192.168.1.20:3264                                      │
-│ openai base  http://192.168.1.20:3264/api/v1                               │
-│ models       GET /api/models                                               │
-│ chat         POST /api/chat/completions                                    │
+│ BASE URL     http://127.0.0.1:3264/api/v1                                  │
+│ LAN          http://192.168.1.20:3264/api/v1                               │
+│ api key      любой (Bearer anything)                                       │
+│ model        любой из списка ниже                                          │
+│ models       GET http://127.0.0.1:3264/api/v1/models                       │
+│ chat         POST http://127.0.0.1:3264/api/v1/chat/completions            │
+│ dashboard    http://127.0.0.1:3264/                                        │
 └────────────────────────────────────────────────────────────────────────────┘
+
+  что вписать в клиент
+    base_url  http://127.0.0.1:3264/api/v1
+    api_key   anything
+    model     qwen3.7-max   (GET /api/models — полный список)
+    с других устройств  http://192.168.1.20:3264/api/v1
 ```
 
 Point any OpenAI client at it:
 
 ```python
 from openai import OpenAI
-client = OpenAI(base_url="http://<host>:3264/api/v1", api_key="anything")
+client = OpenAI(base_url="http://127.0.0.1:3264/api/v1", api_key="anything")
 print(client.chat.completions.create(
     model="qwen3.7-plus",
     messages=[{"role": "user", "content": "привет"}],
@@ -74,7 +82,7 @@ Details: [`docs/openminis.md`](docs/openminis.md) · [`docs/architecture.md`](do
 
 | command | what it does |
 |---|---|
-| `npm start` | boot the proxy (login prompt if no account yet) |
+| `npm start` | menu: `0` старт прокси (Enter = 0), `1` вход, `2` перелогин, `3` удалить, `4` список, `5` выход |
 | `npm start -- --login` | force the login flow, then boot |
 | `npm start -- --port 3265` | another port (`-p`) |
 | `npm start -- --tab 0` | pin an OpenMinis browser tab |

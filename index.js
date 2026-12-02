@@ -168,9 +168,9 @@ async function startServer() {
 
     try {
         app.listen(port, host, () => {
-            const displayHost = host === '0.0.0.0' ? 'localhost' : host;
+            const displayHost = host === '0.0.0.0' ? '127.0.0.1' : host;
             logInfo('Сервер запущен на ' + host + ':' + port);
-            logInfo('OpenAI base: http://' + displayHost + ':' + port + '/api/v1   models: GET /api/models');
+            logInfo('BASE URL: http://' + displayHost + ':' + port + '/api/v1   (api key — любой)');
             logInfo('Транспорт: ' + (process.env.QWEN_UI_TRANSPORT === '1' ? 'страница OpenMinis (execute_js)' : 'прямой HTTP API'));
 
             getApiKeys();
